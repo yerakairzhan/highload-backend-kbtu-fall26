@@ -1,0 +1,74 @@
+                                                                       QUERY PLAN                                                                        
+---------------------------------------------------------------------------------------------------------------------------------------------------------
+ Append  (cost=0.42..42.28 rows=16 width=8) (actual time=0.192..0.241 rows=1 loops=1)
+   Buffers: shared hit=52
+   ->  Index Only Scan using comments_p0_id_idx on comments_p0 comments_1  (cost=0.42..2.64 rows=1 width=8) (actual time=0.024..0.024 rows=0 loops=1)
+         Index Cond: (id = 1234567)
+         Heap Fetches: 0
+         Buffers: shared hit=6
+   ->  Index Only Scan using comments_p1_id_idx on comments_p1 comments_2  (cost=0.42..2.64 rows=1 width=8) (actual time=0.010..0.010 rows=0 loops=1)
+         Index Cond: (id = 1234567)
+         Heap Fetches: 0
+         Buffers: shared hit=3
+   ->  Index Only Scan using comments_p2_id_idx on comments_p2 comments_3  (cost=0.42..2.64 rows=1 width=8) (actual time=0.010..0.010 rows=0 loops=1)
+         Index Cond: (id = 1234567)
+         Heap Fetches: 0
+         Buffers: shared hit=3
+   ->  Index Only Scan using comments_p3_id_idx on comments_p3 comments_4  (cost=0.42..2.64 rows=1 width=8) (actual time=0.013..0.013 rows=0 loops=1)
+         Index Cond: (id = 1234567)
+         Heap Fetches: 0
+         Buffers: shared hit=3
+   ->  Index Only Scan using comments_p4_id_idx on comments_p4 comments_5  (cost=0.42..2.64 rows=1 width=8) (actual time=0.032..0.032 rows=0 loops=1)
+         Index Cond: (id = 1234567)
+         Heap Fetches: 0
+         Buffers: shared hit=3
+   ->  Index Only Scan using comments_p5_id_idx on comments_p5 comments_6  (cost=0.42..2.64 rows=1 width=8) (actual time=0.016..0.016 rows=0 loops=1)
+         Index Cond: (id = 1234567)
+         Heap Fetches: 0
+         Buffers: shared hit=3
+   ->  Index Only Scan using comments_p6_id_idx on comments_p6 comments_7  (cost=0.42..2.64 rows=1 width=8) (actual time=0.012..0.012 rows=0 loops=1)
+         Index Cond: (id = 1234567)
+         Heap Fetches: 0
+         Buffers: shared hit=3
+   ->  Index Only Scan using comments_p7_id_idx on comments_p7 comments_8  (cost=0.42..2.64 rows=1 width=8) (actual time=0.015..0.015 rows=0 loops=1)
+         Index Cond: (id = 1234567)
+         Heap Fetches: 0
+         Buffers: shared hit=3
+   ->  Index Only Scan using comments_p8_id_idx on comments_p8 comments_9  (cost=0.42..2.64 rows=1 width=8) (actual time=0.018..0.018 rows=0 loops=1)
+         Index Cond: (id = 1234567)
+         Heap Fetches: 0
+         Buffers: shared hit=3
+   ->  Index Only Scan using comments_p9_id_idx on comments_p9 comments_10  (cost=0.42..2.64 rows=1 width=8) (actual time=0.010..0.010 rows=0 loops=1)
+         Index Cond: (id = 1234567)
+         Heap Fetches: 0
+         Buffers: shared hit=3
+   ->  Index Only Scan using comments_p10_id_idx on comments_p10 comments_11  (cost=0.42..2.64 rows=1 width=8) (actual time=0.010..0.010 rows=0 loops=1)
+         Index Cond: (id = 1234567)
+         Heap Fetches: 0
+         Buffers: shared hit=3
+   ->  Index Only Scan using comments_p11_id_idx on comments_p11 comments_12  (cost=0.42..2.64 rows=1 width=8) (actual time=0.021..0.021 rows=1 loops=1)
+         Index Cond: (id = 1234567)
+         Heap Fetches: 0
+         Buffers: shared hit=4
+   ->  Index Only Scan using comments_p12_id_idx on comments_p12 comments_13  (cost=0.42..2.64 rows=1 width=8) (actual time=0.012..0.012 rows=0 loops=1)
+         Index Cond: (id = 1234567)
+         Heap Fetches: 0
+         Buffers: shared hit=3
+   ->  Index Only Scan using comments_p13_id_idx on comments_p13 comments_14  (cost=0.42..2.64 rows=1 width=8) (actual time=0.011..0.011 rows=0 loops=1)
+         Index Cond: (id = 1234567)
+         Heap Fetches: 0
+         Buffers: shared hit=3
+   ->  Index Only Scan using comments_p14_id_idx on comments_p14 comments_15  (cost=0.42..2.64 rows=1 width=8) (actual time=0.012..0.012 rows=0 loops=1)
+         Index Cond: (id = 1234567)
+         Heap Fetches: 0
+         Buffers: shared hit=3
+   ->  Index Only Scan using comments_p15_id_idx on comments_p15 comments_16  (cost=0.42..2.64 rows=1 width=8) (actual time=0.011..0.012 rows=0 loops=1)
+         Index Cond: (id = 1234567)
+         Heap Fetches: 0
+         Buffers: shared hit=3
+ Planning:
+   Buffers: shared hit=1262
+ Planning Time: 4.091 ms
+ Execution Time: 0.379 ms
+(70 rows)
+

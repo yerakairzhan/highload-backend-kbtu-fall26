@@ -1,0 +1,5 @@
+date: 2026-11-28T10:08:13Z
+host: Apple M5, 10 cores; Docker 28.5.2
+postgres: 16.15; pgbouncer 1.26.1 (transaction mode, pool 20)
+cpuset: primary 0,1 | replica 2,3 | bench 4-7 | pgbouncer 8; shared_buffers 1GB; max_connections 100
+data: 100K users, 200K posts (~1 KB), 3M comments (~290 B), 150K of them on post 1; T=30s per run

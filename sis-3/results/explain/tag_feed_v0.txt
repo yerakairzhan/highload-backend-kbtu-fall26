@@ -1,0 +1,14 @@
+                                                                QUERY PLAN                                                                
+------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.42..735.70 rows=20 width=19) (actual time=0.037..1.796 rows=20 loops=1)
+   Buffers: shared hit=661
+   ->  Index Scan Backward using posts_pkey on posts  (cost=0.42..37940.62 rows=1032 width=19) (actual time=0.036..1.792 rows=20 loops=1)
+         Filter: ((tags @> '{t42}'::text[]) AND (status = 'PUBLISHED'::text))
+         Rows Removed by Filter: 3784
+         Buffers: shared hit=661
+ Planning:
+   Buffers: shared hit=166
+ Planning Time: 0.649 ms
+ Execution Time: 1.814 ms
+(10 rows)
+

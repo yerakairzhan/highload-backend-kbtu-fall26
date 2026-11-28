@@ -1,0 +1,51 @@
+# SIS #3 rig. Lab only: trust auth inside the private Docker network.
+#   bench ──▶ primary (2 CPU) ──WAL──▶ replica (2 CPU, hot standby)
+#   bench ──▶ pgbouncer ──▶ primary
+# Each container is pinned to its own cores (cpuset): 2 for each database, 4 for
+# the load generator. A CPU quota (cpus:) froze containers for the rest of each
+# 100 ms period and put ~70-100 ms steps into every p99.
+x-pg: &pg
+  image: postgres:16-alpine
+  shm_size: 1g
+  environment:
+    POSTGRES_PASSWORD: lab
+    PGPASSWORD: lab
+
+services:
+  primary:
+    <<: *pg
+    cpuset: "0,1"
+    command: >
+      postgres -c shared_buffers=1GB -c effective_cache_size=3GB
+      -c max_connections=100 -c random_page_cost=1.1
+      -c max_wal_size=8GB -c checkpoint_timeout=30min
+      -c hba_file=/etc/pg_hba.conf
+    volumes:
+      - ./replica/pg_hba.conf:/etc/pg_hba.conf:ro
+
+  replica:
+    <<: *pg
+    cpuset: "2,3"
+    depends_on: [primary]
+    entrypoint: ["/bin/sh", "/replica-entrypoint.sh"]
+    volumes:
+      - ./replica/replica-entrypoint.sh:/replica-entrypoint.sh:ro
+
+  pgbouncer:
+    image: edoburu/pgbouncer@sha256:8638aa563607256d3c7440437534195f1066a92b68015d89ae9d6b935b444a6d # PgBouncer 1.26.1
+    depends_on: [primary]
+    cpuset: "8"
+    environment:
+      DATABASE_URL: postgres://postgres:lab@primary:5432/postgres
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: 2000
+      DEFAULT_POOL_SIZE: 20
+      AUTH_TYPE: trust
+
+  bench:
+    <<: *pg
+    cpuset: "4-7"
+    entrypoint: ["sleep", "infinity"]
+    working_dir: /work
+    volumes:
+      - .:/work

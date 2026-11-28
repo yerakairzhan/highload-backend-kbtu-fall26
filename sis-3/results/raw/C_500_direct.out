@@ -1,0 +1,3 @@
+pgbench (16.15)
+pgbench: error: connection to server at "primary" (172.21.0.3), port 5432 failed: FATAL:  sorry, too many clients already
+pgbench: error: could not create connection for client 145

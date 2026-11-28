@@ -1,0 +1,5 @@
+bench/gen/
+results/raw/*
+!results/raw/*.out
+!results/raw/*.txt
+!results/raw/*.lag

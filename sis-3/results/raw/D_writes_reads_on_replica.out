@@ -1,0 +1,15 @@
+pgbench (16.15)
+transaction type: bench/gen/v2/write_comment.sql
+scaling factor: 1
+query mode: prepared
+number of clients: 8
+number of threads: 1
+maximum number of tries: 1
+duration: 30 s
+number of transactions actually processed: 9140
+number of failed transactions: 0 (0.000%)
+latency average = 25.633 ms
+latency stddev = 68.852 ms
+rate limit schedule lag: avg 18.496 (max 584.764) ms
+initial connection time = 17.910 ms
+tps = 304.900851 (without initial connection time)

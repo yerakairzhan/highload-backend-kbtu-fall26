@@ -1,0 +1,39 @@
+pgbench (16.15)
+transaction type: multiple scripts
+scaling factor: 1
+query mode: prepared
+number of clients: 16
+number of threads: 4
+maximum number of tries: 1
+duration: 30 s
+number of transactions actually processed: 90102
+number of failed transactions: 0 (0.000%)
+latency average = 1.245 ms
+latency stddev = 1.452 ms
+rate limit schedule lag: avg 0.607 (max 31.244) ms
+initial connection time = 16.411 ms
+tps = 3004.675284 (without initial connection time)
+SQL script 1: bench/gen/v2/get_post.sql
+ - weight: 40 (targets 40.0% of total)
+ - 36152 transactions (40.1% of total, tps = 1205.578354)
+ - number of failed transactions: 0 (0.000%)
+ - latency average = 0.896 ms
+ - latency stddev = 1.107 ms
+SQL script 2: bench/gen/v2/comments_page.sql
+ - weight: 40 (targets 40.0% of total)
+ - 35890 transactions (39.8% of total, tps = 1196.841313)
+ - number of failed transactions: 0 (0.000%)
+ - latency average = 1.701 ms
+ - latency stddev = 1.730 ms
+SQL script 3: bench/gen/v2/author_feed.sql
+ - weight: 10 (targets 10.0% of total)
+ - 8986 transactions (10.0% of total, tps = 299.660519)
+ - number of failed transactions: 0 (0.000%)
+ - latency average = 1.010 ms
+ - latency stddev = 1.142 ms
+SQL script 4: bench/gen/v2/tag_feed.sql
+ - weight: 10 (targets 10.0% of total)
+ - 9073 transactions (10.1% of total, tps = 302.561751)
+ - number of failed transactions: 0 (0.000%)
+ - latency average = 1.068 ms
+ - latency stddev = 1.231 ms

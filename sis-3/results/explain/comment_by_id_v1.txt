@@ -1,0 +1,12 @@
+                                                         QUERY PLAN                                                          
+-----------------------------------------------------------------------------------------------------------------------------
+ Index Only Scan using comments_pkey on comments  (cost=0.43..2.65 rows=1 width=8) (actual time=0.043..0.043 rows=1 loops=1)
+   Index Cond: (id = 1234567)
+   Heap Fetches: 0
+   Buffers: shared hit=7
+ Planning:
+   Buffers: shared hit=104
+ Planning Time: 0.431 ms
+ Execution Time: 0.084 ms
+(8 rows)
+

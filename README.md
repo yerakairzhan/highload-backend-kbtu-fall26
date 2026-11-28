@@ -88,6 +88,14 @@ Topics from the official syllabus; the last column is this repository.
 | 15 | **Data storage and search; synthesis.** LSM-tree vs B-tree, full-text search (Elasticsearch), object storage, time-series and analytical stores; System Design methodology and case review | Elasticsearch and S3-compatible storage; whiteboard design workshop and mock ticket exam · **End-term** | — |
 | 16–17 | **Final exam** — oral, ticket-based: two theory questions (10 pts each) + one System Design case (20 pts) | | |
 
+## SIS assignments
+
+| SIS | Topic | Where |
+|:---:|---|---|
+| 1 | System design document (blog platform) | [`sis-1` branch](../../tree/sis-1) |
+| 2 | Protocol implementation: gRPC vs REST/JSON | [`sis-2` branch](../../tree/sis-2) |
+| 3 | Database tuning: indexes, EXPLAIN ANALYZE, partitioning, replica, pooling | [`sis-3/`](sis-3/) |
+
 ## Materials
 
 Instructor's slides and the official syllabus, kept on `main`:

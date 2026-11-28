@@ -1,0 +1,13 @@
+                                                                         QUERY PLAN                                                                         
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=73934.60..73949.39 rows=20 width=300) (actual time=1393.023..1393.060 rows=20 loops=1)
+   Buffers: shared hit=6376 read=56765 written=12361
+   ->  Index Scan using comments_post_id_id_idx on comments  (cost=0.43..118140.59 rows=159791 width=300) (actual time=0.521..1388.165 rows=100020 loops=1)
+         Index Cond: (post_id = 1)
+         Buffers: shared hit=6376 read=56765 written=12361
+ Planning:
+   Buffers: shared hit=145
+ Planning Time: 1.190 ms
+ Execution Time: 1393.114 ms
+(9 rows)
+

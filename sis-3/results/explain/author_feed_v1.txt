@@ -1,0 +1,13 @@
+                                                             QUERY PLAN                                                             
+------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.42..4.87 rows=3 width=19) (actual time=0.031..0.037 rows=3 loops=1)
+   Buffers: shared hit=9
+   ->  Index Scan using posts_author_feed_idx on posts  (cost=0.42..4.87 rows=3 width=19) (actual time=0.030..0.035 rows=3 loops=1)
+         Index Cond: (author_id = 4242)
+         Buffers: shared hit=9
+ Planning:
+   Buffers: shared hit=103
+ Planning Time: 0.462 ms
+ Execution Time: 0.057 ms
+(9 rows)
+

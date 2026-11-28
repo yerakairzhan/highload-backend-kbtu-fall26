@@ -1,0 +1,24 @@
+                                                           QUERY PLAN                                                            
+---------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=35584.03..35584.27 rows=2 width=19) (actual time=78.567..80.868 rows=3 loops=1)
+   Buffers: shared hit=170 read=33238
+   ->  Gather Merge  (cost=35584.03..35584.27 rows=2 width=19) (actual time=78.565..80.864 rows=3 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=170 read=33238
+         ->  Sort  (cost=34584.01..34584.01 rows=1 width=19) (actual time=73.895..73.896 rows=1 loops=3)
+               Sort Key: id DESC
+               Sort Method: quicksort  Memory: 25kB
+               Buffers: shared hit=170 read=33238
+               Worker 0:  Sort Method: quicksort  Memory: 25kB
+               Worker 1:  Sort Method: quicksort  Memory: 25kB
+               ->  Parallel Seq Scan on posts  (cost=0.00..34584.00 rows=1 width=19) (actual time=52.939..73.803 rows=1 loops=3)
+                     Filter: ((author_id = 4242) AND (status = 'PUBLISHED'::text))
+                     Rows Removed by Filter: 66666
+                     Buffers: shared hit=96 read=33238
+ Planning:
+   Buffers: shared hit=87
+ Planning Time: 0.411 ms
+ Execution Time: 80.918 ms
+(20 rows)
+

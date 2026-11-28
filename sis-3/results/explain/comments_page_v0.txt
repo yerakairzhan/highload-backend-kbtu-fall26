@@ -1,0 +1,28 @@
+                                                               QUERY PLAN                                                               
+----------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=171353.09..171355.19 rows=18 width=334) (actual time=957.339..963.206 rows=13 loops=1)
+   Buffers: shared hit=10873 read=142761
+   ->  Gather Merge  (cost=171353.09..171355.19 rows=18 width=334) (actual time=950.574..956.440 rows=13 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=10873 read=142761
+         ->  Sort  (cost=170353.07..170353.09 rows=9 width=334) (actual time=931.261..931.262 rows=4 loops=3)
+               Sort Key: id
+               Sort Method: quicksort  Memory: 28kB
+               Buffers: shared hit=10873 read=142761
+               Worker 0:  Sort Method: quicksort  Memory: 26kB
+               Worker 1:  Sort Method: quicksort  Memory: 27kB
+               ->  Parallel Seq Scan on comments  (cost=0.00..170352.93 rows=9 width=334) (actual time=124.690..931.153 rows=4 loops=3)
+                     Filter: (post_id = 4242)
+                     Rows Removed by Filter: 1071311
+                     Buffers: shared hit=10797 read=142761
+ Planning:
+   Buffers: shared hit=120
+ Planning Time: 0.599 ms
+ JIT:
+   Functions: 13
+   Options: Inlining false, Optimization false, Expressions true, Deforming true
+   Timing: Generation 1.352 ms, Inlining 0.000 ms, Optimization 1.276 ms, Emission 13.599 ms, Total 16.227 ms
+ Execution Time: 987.558 ms
+(24 rows)
+

@@ -1,0 +1,7 @@
+## index sizes
+v1 comments (post_id,id) index | 90 MB
+v2 one partition PK index | 7808 kB
+v1 comments table | 1116 MB
+v2 one partition table | 67 MB
+## maintenance: delete 5 % of the comments of posts 2..10001, then VACUUM
+whole v1 table | one v2 partition | all 16 v2 partitions: Time: 2709.410 ms (00:02.709)	Time: 103.120 ms	Time: 1477.201 ms (00:01.477)
