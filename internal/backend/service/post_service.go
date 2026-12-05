@@ -3,17 +3,22 @@ package service
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"sync"
 
-	"sis2/internal/cloud/storage"
-	"sis2/internal/common/config"
-	"sis2/internal/common/errs"
-	"sis2/internal/pb"
-	"sis2/internal/repository"
-	"sis2/internal/repository/database"
-	"sis2/internal/repository/database/models"
+	"sis4/internal/cache"
+	"sis4/internal/cloud/storage"
+	"sis4/internal/common/config"
+	"sis4/internal/common/errs"
+	"sis4/internal/events"
+	"sis4/internal/pb"
+	"sis4/internal/repository"
+	"sis4/internal/repository/database"
+	"sis4/internal/repository/database/models"
 
+	"github.com/samber/mo"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -51,9 +56,9 @@ func validatePost(title, body string, tags []string) error {
 }
 
 // CreatePost publishes a post. With an idempotency key, a retry of the same
-// request returns the post the first attempt created instead of a second one;
-// the check and the insert run in one transaction, so a retry racing the
-// original cannot slip between them.
+// request returns the post the first attempt created instead of a second one:
+// the database's unique constraint decides, so a retry racing the original
+// cannot slip past it.
 func (s *PostService) CreatePost(ctx context.Context, req *pb.PostCreate) (*pb.Post, error) {
 	user, err := currentUser(ctx)
 	if err != nil {
@@ -62,65 +67,44 @@ func (s *PostService) CreatePost(ctx context.Context, req *pb.PostCreate) (*pb.P
 	if err = validatePost(req.GetTitle(), req.GetBody(), req.GetTags()); err != nil {
 		return nil, err
 	}
-	key := req.GetIdempotencyKey()
-	hash := requestHash(append([]string{req.GetTitle(), req.GetBody()}, req.GetTags()...)...)
-
-	var created *models.Post
-	err = database.Transactional(ctx, func(ctx context.Context) error {
-		if key != "" {
-			if stored := repository.IdempotencyKey().Find(ctx, user.Id, key); stored.IsOk() {
-				if stored.MustGet().RequestHash != hash {
-					return errs.ErrIdempotencyKeyReused.AddErrf("key %q", key)
-				}
-				result := repository.Post().FindById(ctx, stored.MustGet().EntityId)
-				if result.IsError() {
-					return result.Error()
-				}
-				created = result.MustGet()
-				return nil
-			}
-		}
-		created = repository.Post().Create(ctx, &models.Post{
-			AuthorId:   user.Id,
-			AuthorName: user.Name(),
-			Title:      req.GetTitle(),
-			Body:       req.GetBody(),
-			Tags:       slices.Clone(req.GetTags()),
-			Status:     pb.PostStatus_POST_STATUS_PUBLISHED,
-			Version:    1,
-		}).MustGet()
-		if key != "" {
-			repository.IdempotencyKey().Save(ctx, &models.IdempotencyKey{
-				UserId: user.Id, Key: key, RequestHash: hash, EntityId: created.Id,
-			})
-		}
-		return nil
-	})
+	post, created, err := repository.Post().Create(ctx, &models.Post{
+		AuthorId:   user.Id,
+		AuthorName: user.Name(),
+		Title:      req.GetTitle(),
+		Body:       req.GetBody(),
+		Tags:       slices.Clone(req.GetTags()),
+		Status:     pb.PostStatus_POST_STATUS_PUBLISHED,
+		Version:    1,
+	}, req.GetIdempotencyKey())
 	if err != nil {
 		log.WithContext(ctx).Warnf("Error creating post: %v", err)
 		return nil, err
 	}
-	return created.ToProto(), nil
-}
-
-func (s *PostService) findLivePost(ctx context.Context, id uint64) (*models.Post, error) {
-	result := repository.Post().FindById(ctx, id)
-	if result.IsError() {
-		return nil, result.Error()
-	}
-	post := result.MustGet()
-	if post.Status == pb.PostStatus_POST_STATUS_DELETED {
-		return nil, errs.ErrNotFound.AddErrf("post %d", id)
-	}
-	return post, nil
-}
-
-func (s *PostService) GetPost(ctx context.Context, id uint64) (*pb.Post, error) {
-	post, err := s.findLivePost(ctx, id)
-	if err != nil {
-		return nil, err
+	// The same key with a different payload is a client bug, not a retry.
+	if !created && (post.Title != req.GetTitle() || post.Body != req.GetBody() || !slices.Equal(post.Tags, req.GetTags())) {
+		return nil, errs.ErrIdempotencyKeyReused.AddErrf("key %q", req.GetIdempotencyKey())
 	}
 	return post.ToProto(), nil
+}
+
+func postKey(id uint64) string { return "post:" + strconv.FormatUint(id, 10) }
+
+// GetPost is the hottest read, so it goes through the cache: Redis first,
+// PostgreSQL on a miss. Counters in a cached post may lag by the TTL.
+func (s *PostService) GetPost(ctx context.Context, id uint64) (*pb.Post, error) {
+	ttl := config.GetBlogPlatformConfig().Cache.PostTTL
+	return cache.Fetch(ctx, postKey(id), ttl, func() *pb.Post { return &pb.Post{} },
+		func(ctx context.Context) (*pb.Post, error) {
+			result := repository.Post().FindById(ctx, id)
+			if result.IsError() {
+				return nil, result.Error()
+			}
+			post := result.MustGet()
+			if post.Status == pb.PostStatus_POST_STATUS_DELETED {
+				return nil, errs.ErrNotFound.AddErrf("post %d", id)
+			}
+			return post.ToProto(), nil
+		})
 }
 
 // UpdatePost is an optimistic-lock write: it applies only if the caller saw
@@ -148,6 +132,7 @@ func (s *PostService) UpdatePost(ctx context.Context, req *pb.PostUpdate) (*pb.P
 	if result.IsError() {
 		return nil, result.Error()
 	}
+	cache.Delete(ctx, postKey(req.GetId()))
 	return result.MustGet().ToProto(), nil
 }
 
@@ -165,6 +150,7 @@ func (s *PostService) DeletePost(ctx context.Context, id uint64) error {
 		p.Status = pb.PostStatus_POST_STATUS_DELETED
 		return nil
 	})
+	cache.Delete(ctx, postKey(id), commentsKey(id))
 	return result.Error()
 }
 
@@ -176,16 +162,13 @@ func (s *PostService) ListPosts(ctx context.Context, req *pb.PostListRequest) (*
 		return nil, err
 	}
 	limit := pageLimit(req.GetLimit())
-	authorId, tag := req.GetAuthorId(), req.GetTag()
-	posts := repository.Post().Paginate(ctx, func(p *models.Post) bool {
-		return p.Status == pb.PostStatus_POST_STATUS_PUBLISHED &&
-			(authorId == 0 || p.AuthorId == authorId) &&
-			(tag == "" || slices.Contains(p.Tags, tag))
-	}, cursor, limit, true)
-
+	posts, err := repository.Post().List(ctx, req.GetAuthorId(), req.GetTag(), cursor, limit)
+	if err != nil {
+		return nil, err
+	}
 	out := &pb.PostList{Posts: make([]*pb.Post, len(posts))}
 	for i := range posts {
-		out.Posts[i] = posts[i].ToProtoExcerpt()
+		out.Posts[i] = posts[i].ToProto()
 	}
 	if len(posts) > 0 {
 		out.NextCursor = nextCursor(posts[len(posts)-1].Id, len(posts), limit)
@@ -203,33 +186,72 @@ func (s *PostService) UnlikePost(ctx context.Context, postId uint64) error {
 	return s.setLike(ctx, postId, false)
 }
 
+// setLike has two modes. Asynchronous (Kafka on): publish an event and
+// return; the like worker writes it to PostgreSQL, so a burst of likes queues
+// up in Kafka instead of hitting the database. Synchronous (Kafka off): write
+// the like row and the counter in one transaction.
 func (s *PostService) setLike(ctx context.Context, postId uint64, like bool) error {
 	user, err := requireUser(ctx)
 	if err != nil {
 		return err
 	}
-	return database.Transactional(ctx, func(ctx context.Context) error {
-		if _, err := s.findLivePost(ctx, postId); err != nil {
-			return err
-		}
-		var changed bool
-		if like {
-			changed = repository.Like().Add(ctx, postId, user.Id).MustGet()
-		} else {
-			changed = repository.Like().Remove(ctx, postId, user.Id).MustGet()
-		}
-		if !changed {
-			return nil
-		}
-		return repository.Post().Update(ctx, postId, func(p *models.Post) error {
-			if like {
-				p.LikeCount++
-			} else if p.LikeCount > 0 {
-				p.LikeCount--
+	if _, err = s.GetPost(ctx, postId); err != nil {
+		return err
+	}
+	if events.ProducerEnabled() {
+		return events.PublishLike(ctx, postId, user.Id, like)
+	}
+	return s.ApplyLikes(ctx, []*pb.LikeEvent{{PostId: &postId, UserId: &user.Id, Liked: &like}})
+}
+
+// ApplyLikes writes a batch of like events in one transaction. It is
+// idempotent: the (post, user) primary key turns a repeated like into a
+// no-op, and the counter moves only when a row really changed. That is what
+// makes Kafka's at-least-once delivery safe: a replayed batch changes nothing.
+func (s *PostService) ApplyLikes(ctx context.Context, batch []*pb.LikeEvent) error {
+	deltas := make(map[uint64]int64)
+	err := database.Transactional(ctx, func(ctx context.Context) error {
+		for _, e := range batch {
+			var changed mo.Result[bool]
+			if e.GetLiked() {
+				changed = repository.Like().Add(ctx, e.GetPostId(), e.GetUserId())
+			} else {
+				changed = repository.Like().Remove(ctx, e.GetPostId(), e.GetUserId())
 			}
-			return nil
-		}).Error()
+			if changed.IsError() {
+				return changed.Error()
+			}
+			if changed.MustGet() {
+				if e.GetLiked() {
+					deltas[e.GetPostId()]++
+				} else {
+					deltas[e.GetPostId()]--
+				}
+			}
+		}
+		// Posts are updated in id order, so two transactions touching the same
+		// posts cannot deadlock.
+		for _, id := range slices.Sorted(maps.Keys(deltas)) {
+			if deltas[id] == 0 {
+				continue
+			}
+			if err := repository.Post().AddCounts(ctx, id, deltas[id], 0); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	keys := make([]string, 0, len(deltas))
+	for id, d := range deltas {
+		if d != 0 {
+			keys = append(keys, postKey(id))
+		}
+	}
+	cache.Delete(ctx, keys...)
+	return nil
 }
 
 var imageExtensions = map[string]string{"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}

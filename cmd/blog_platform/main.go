@@ -6,7 +6,7 @@ import (
 	"syscall"
 	"time"
 
-	"sis2/internal/backend/platform"
+	"sis4/internal/backend/platform"
 
 	log "github.com/sirupsen/logrus"
 )

@@ -4,7 +4,7 @@
 
 x-image: &image
   build: .
-  image: sis2-blog:latest
+  image: sis4-blog:latest
 
 services:
   object-storage:

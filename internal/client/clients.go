@@ -3,7 +3,7 @@ package client
 import (
 	"context"
 
-	"sis2/internal/pb/pbconnect"
+	"sis4/internal/pb/pbconnect"
 
 	"connectrpc.com/connect"
 )

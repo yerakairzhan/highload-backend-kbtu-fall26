@@ -2,14 +2,13 @@ package service
 
 import (
 	"context"
-	"crypto/sha256"
-	"fmt"
+	"errors"
 	"strconv"
 
-	"sis2/internal/common"
-	"sis2/internal/common/errs"
-	"sis2/internal/repository"
-	"sis2/internal/repository/database/models"
+	"sis4/internal/common"
+	"sis4/internal/common/errs"
+	"sis4/internal/repository"
+	"sis4/internal/repository/database/models"
 )
 
 const (
@@ -33,22 +32,13 @@ func currentUser(ctx context.Context) (*models.User, error) {
 		return nil, err
 	}
 	result := repository.User().FindById(ctx, user.Id)
-	if result.IsError() {
+	if errors.Is(result.Error(), errs.ErrNotFound) {
 		return nil, errs.ErrTokenInvalid.AddErrf("user %d no longer exists", user.Id)
 	}
-	return result.MustGet(), nil
-}
-
-// requestHash fingerprints a create request, so reusing an idempotency key
-// for a different payload is rejected instead of silently replayed.
-func requestHash(parts ...string) [32]byte {
-	h := sha256.New()
-	for _, p := range parts {
-		_, _ = fmt.Fprintf(h, "%d:%s|", len(p), p)
+	if result.IsError() {
+		return nil, result.Error()
 	}
-	var out [32]byte
-	copy(out[:], h.Sum(nil))
-	return out
+	return result.MustGet(), nil
 }
 
 func parseCursor(cursor string) (uint64, error) {

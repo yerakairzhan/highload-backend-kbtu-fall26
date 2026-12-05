@@ -3,9 +3,9 @@ package handler
 import (
 	"net/http"
 
-	"sis2/internal/backend/interceptor"
-	"sis2/internal/common/config"
-	"sis2/internal/pb/pbconnect"
+	"sis4/internal/backend/interceptor"
+	"sis4/internal/common/config"
+	"sis4/internal/pb/pbconnect"
 
 	"connectrpc.com/connect"
 	log "github.com/sirupsen/logrus"
@@ -24,6 +24,7 @@ var registeredHandlers []registeredHandler
 // failures.
 func InitHandlers(cfg *config.BlogPlatformConfig, extra ...connect.Interceptor) {
 	stack := append([]connect.Interceptor{
+		interceptor.LimitInterceptor(cfg.MaxInFlight),
 		interceptor.TimeoutInterceptor(cfg.RpcTimeout),
 		interceptor.AuthInterceptor(&cfg.JWT),
 	}, extra...)

@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"testing"
 
-	"sis2/internal/common"
-	"sis2/internal/common/errs"
-	"sis2/internal/pb"
-	"sis2/internal/repository"
-	"sis2/internal/repository/database"
-	"sis2/internal/repository/database/models"
+	"sis4/internal/common"
+	"sis4/internal/common/errs"
+	"sis4/internal/pb"
+	"sis4/internal/repository"
+	"sis4/internal/repository/database"
+	"sis4/internal/repository/database/models"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

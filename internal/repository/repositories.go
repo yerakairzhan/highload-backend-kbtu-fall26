@@ -12,10 +12,6 @@ func Like() *LikeRepository {
 	return NewLikeRepository()
 }
 
-func IdempotencyKey() *IdempotencyKeyRepository {
-	return NewIdempotencyKeyRepository()
-}
-
 func User() *UserRepository {
 	return NewUserRepository()
 }

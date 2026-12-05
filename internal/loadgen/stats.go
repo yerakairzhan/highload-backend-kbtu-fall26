@@ -1,4 +1,4 @@
-// Package loadgen measures latency and payload size. Load is open-loop:
+// Package loadgen is the load test. Load is open-loop:
 // requests start on a fixed schedule whether or not earlier ones have
 // finished, so a slow server cannot slow the load down and hide its own
 // latency (coordinated omission).
@@ -12,7 +12,7 @@ import (
 
 // Latency summarizes successful-call latencies in milliseconds.
 type Latency struct {
-	P50, P90, P99, P999, Max, Mean float64
+	P50, P95, P99, Max float64
 }
 
 func percentile(sorted []float64, p float64) float64 {
@@ -28,14 +28,9 @@ func summarize(samples []time.Duration) Latency {
 		return Latency{}
 	}
 	ms := make([]float64, len(samples))
-	var sum float64
 	for i, d := range samples {
-		ms[i] = float64(d) / float64(time.Millisecond)
-		sum += ms[i]
+		ms[i] = math.Round(float64(d)/float64(time.Millisecond)*100) / 100
 	}
 	slices.Sort(ms)
-	return Latency{
-		P50: percentile(ms, 50), P90: percentile(ms, 90), P99: percentile(ms, 99),
-		P999: percentile(ms, 99.9), Max: ms[len(ms)-1], Mean: sum / float64(len(ms)),
-	}
+	return Latency{P50: percentile(ms, 50), P95: percentile(ms, 95), P99: percentile(ms, 99), Max: ms[len(ms)-1]}
 }

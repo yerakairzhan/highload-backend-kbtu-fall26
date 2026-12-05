@@ -4,10 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"sync"
 
-	"sis2/internal/common"
-	"sis2/internal/common/utils"
+	"sis4/internal/common"
+	"sis4/internal/common/utils"
 
 	"github.com/creasty/defaults"
 	log "github.com/sirupsen/logrus"
@@ -29,10 +30,20 @@ func GetConfig[T any]() *T {
 	if c, ok := any(&cfg).(*BlogPlatformConfig); ok {
 		c.JWT.Secret = utils.GetEnv("JWT_SECRET", c.JWT.Secret)
 		c.S3.SecretKey = utils.GetEnv("S3_SECRET_KEY", c.S3.SecretKey)
+		c.Postgres.URL = utils.GetEnv("DATABASE_URL", c.Postgres.URL)
+		c.Cache.Enabled = envBool("CACHE_ENABLED", c.Cache.Enabled)
+		c.Kafka.Enabled = envBool("ASYNC_LIKES", c.Kafka.Enabled)
 	}
 	actual, _ := configs.LoadOrStore(configType, &cfg)
 	log.Infof("Configuration for type %v loaded successfully", configType)
 	return actual.(*T)
+}
+
+func envBool(name string, fallback bool) bool {
+	if v, err := strconv.ParseBool(os.Getenv(name)); err == nil {
+		return v
+	}
+	return fallback
 }
 
 // LoadConfigFromFile reads a YAML file over the struct's `default` tags.

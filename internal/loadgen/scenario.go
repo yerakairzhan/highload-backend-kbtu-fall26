@@ -3,26 +3,15 @@ package loadgen
 import (
 	"context"
 	"fmt"
-	"math/rand/v2"
 	"strings"
 
-	"sis2/internal/client"
-	"sis2/internal/pb"
+	"sis4/internal/client"
+	"sis4/internal/pb"
 
 	"google.golang.org/protobuf/proto"
 )
 
-type Scenario string
-
-const (
-	ScenarioGetPost       Scenario = "get_post"       // ~10 KB response, mostly text
-	ScenarioListComments  Scenario = "list_comments"  // 20 small messages: ids, timestamps, ~300 B text
-	ScenarioCreateComment Scenario = "create_comment" // write with an idempotency key
-)
-
-var AllScenarios = []Scenario{ScenarioGetPost, ScenarioListComments, ScenarioCreateComment}
-
-// commentBody is the same 300 bytes for every protocol and every call.
+// commentBody is the same 300 bytes for every call.
 var commentBody = strings.Repeat("retry with the same idempotency key. ", 10)[:300]
 
 // fetchPostIds pages through the seeded posts; it runs before measuring.
@@ -65,32 +54,3 @@ func loginSeedUsers(ctx context.Context, c *client.Clients, n int, password stri
 	return tokens, nil
 }
 
-// call returns one request of the scenario. nonce makes idempotency keys
-// unique across runs against the same server.
-func (s Scenario) call(c *client.Clients, postIds []uint64, tokens []string, nonce string) func(ctx context.Context, i int) error {
-	pick := func() *uint64 { return proto.Uint64(postIds[rand.IntN(len(postIds))]) }
-	signedIn := func(ctx context.Context) context.Context {
-		return client.WithToken(ctx, tokens[rand.IntN(len(tokens))])
-	}
-	switch s {
-	case ScenarioGetPost:
-		return func(ctx context.Context, _ int) error {
-			_, err := c.Post.GetPost(signedIn(ctx), &pb.IdRequest{Id: pick()})
-			return err
-		}
-	case ScenarioListComments:
-		return func(ctx context.Context, _ int) error {
-			_, err := c.Comment.ListComments(signedIn(ctx), &pb.CommentListRequest{PostId: pick(), Limit: proto.Int32(20)})
-			return err
-		}
-	case ScenarioCreateComment:
-		return func(ctx context.Context, i int) error {
-			_, err := c.Comment.CreateComment(signedIn(ctx), &pb.CommentCreate{
-				PostId: pick(), Body: proto.String(commentBody),
-				IdempotencyKey: proto.String(fmt.Sprintf("%s-%08d", nonce, i)),
-			})
-			return err
-		}
-	}
-	panic("unknown scenario " + string(s))
-}

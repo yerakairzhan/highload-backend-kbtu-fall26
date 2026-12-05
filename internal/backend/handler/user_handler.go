@@ -3,10 +3,10 @@ package handler
 import (
 	"context"
 
-	"sis2/internal/backend/service"
-	"sis2/internal/common/errs"
-	"sis2/internal/pb"
-	"sis2/internal/pb/pbconnect"
+	"sis4/internal/backend/service"
+	"sis4/internal/common/errs"
+	"sis4/internal/pb"
+	"sis4/internal/pb/pbconnect"
 )
 
 // UserHandler implements pbconnect.UserServiceHandler.

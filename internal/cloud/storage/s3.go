@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"sis2/internal/common/config"
+	"sis4/internal/common/config"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"

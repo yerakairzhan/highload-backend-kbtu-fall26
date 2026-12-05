@@ -42,7 +42,7 @@ func (s *Snowflake) Next() uint64 {
 	return uint64(ms)<<22 | s.worker<<12 | s.seq
 }
 
-// NextId plays the role of the database's id default.
+// NextId makes a new row id. The worker number comes from Connect.
 func NextId() uint64 {
 	return ids.Next()
 }

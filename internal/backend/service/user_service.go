@@ -4,11 +4,9 @@ import (
 	"context"
 	"sync"
 
-	"sis2/internal/common/errs"
-	"sis2/internal/pb"
-	"sis2/internal/repository"
-	"sis2/internal/repository/database"
-	"sis2/internal/repository/database/models"
+	"sis4/internal/common/errs"
+	"sis4/internal/pb"
+	"sis4/internal/repository"
 )
 
 const (
@@ -62,30 +60,9 @@ func (s *UserService) UpdateProfile(ctx context.Context, req *pb.UserUpdate) (*p
 	if len(req.GetDisplayName()) > maxDisplayNameLen || len(req.GetBio()) > maxBioLen {
 		return nil, errs.ErrInvalidValue.AddErrf("display name up to %d bytes, bio up to %d", maxDisplayNameLen, maxBioLen)
 	}
-	var updated *models.User
-	err = database.Transactional(ctx, func(ctx context.Context) error {
-		if req.Username != nil {
-			if result := repository.User().Rename(ctx, user.Id, req.GetUsername()); result.IsError() {
-				return result.Error()
-			}
-		}
-		result := repository.User().Update(ctx, user.Id, func(u *models.User) error {
-			if req.DisplayName != nil {
-				u.DisplayName = req.GetDisplayName()
-			}
-			if req.Bio != nil {
-				u.Bio = req.GetBio()
-			}
-			return nil
-		})
-		if result.IsError() {
-			return result.Error()
-		}
-		updated = result.MustGet()
-		return nil
-	})
-	if err != nil {
-		return nil, err
+	result := repository.User().UpdateProfile(ctx, user.Id, req.Username, req.DisplayName, req.Bio)
+	if result.IsError() {
+		return nil, result.Error()
 	}
-	return updated.ToProto(), nil
+	return result.MustGet().ToProto(), nil
 }

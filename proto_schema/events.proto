@@ -1,0 +1,12 @@
+syntax = "proto2";
+package blog;
+
+option go_package = "./pb";
+
+// LikeEvent is the message on the "post-likes" topic. The message key is the
+// post id, so all events of one post stay in one partition, in order.
+message LikeEvent {
+  required uint64 post_id = 1;
+  required uint64 user_id = 2;
+  required bool liked = 3; // false = the like was removed
+}

@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"sis2/internal/cloud/storage"
-	"sis2/internal/common/errs"
-	"sis2/internal/pb"
-	"sis2/internal/repository/database"
+	"sis4/internal/cloud/storage"
+	"sis4/internal/common/errs"
+	"sis4/internal/pb"
+	"sis4/internal/repository/database"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

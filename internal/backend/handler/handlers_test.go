@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"sis2/internal/backend/service"
-	"sis2/internal/client"
-	"sis2/internal/common"
-	"sis2/internal/common/config"
-	"sis2/internal/pb"
-	"sis2/internal/repository/database"
+	"sis4/internal/backend/service"
+	"sis4/internal/client"
+	"sis4/internal/common"
+	"sis4/internal/common/config"
+	"sis4/internal/pb"
+	"sis4/internal/repository/database"
 
 	"connectrpc.com/connect"
 	"github.com/stretchr/testify/assert"

@@ -1,3 +1,5 @@
+> **Work in progress — SIS #4 (scale-out and resilience).** The code is being written; this README still describes SIS #2 and will be replaced.
+
 # SIS #2 — Protocol implementation: gRPC vs REST/JSON
 
 The blog API designed in [SIS #1](../../tree/sis-1) — accounts, profiles, posts, comments, likes and

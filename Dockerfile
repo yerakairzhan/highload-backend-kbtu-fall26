@@ -2,7 +2,7 @@
 FROM golang:1.26-alpine AS builder
 
 # Every binary goes in one image; entrypoint.sh picks one at runtime.
-ARG SERVICES="blog_platform loadgen"
+ARG SERVICES="blog_platform like_worker seed loadgen"
 
 ENV CGO_ENABLED=0 \
     PATH="$PATH:/go/bin"

@@ -4,10 +4,10 @@ import (
 	"context"
 	"strings"
 
-	"sis2/internal/backend/security"
-	"sis2/internal/common"
-	"sis2/internal/common/config"
-	"sis2/internal/common/errs"
+	"sis4/internal/backend/security"
+	"sis4/internal/common"
+	"sis4/internal/common/config"
+	"sis4/internal/common/errs"
 
 	"connectrpc.com/connect"
 )

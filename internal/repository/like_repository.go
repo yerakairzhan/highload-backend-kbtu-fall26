@@ -3,21 +3,15 @@ package repository
 import (
 	"context"
 	"sync"
-	"time"
 
-	"sis2/internal/repository/database"
-	"sis2/internal/repository/database/models"
+	"sis4/internal/repository/database"
 
 	"github.com/samber/mo"
 )
 
-type likeKey struct{ postId, userId uint64 }
-
-// LikeRepository is keyed by (post_id, user_id), the table's primary key in
-// SIS #1, so a second like by the same user is a no-op, not a second row.
-type LikeRepository struct {
-	rows map[likeKey]models.Like
-}
+// LikeRepository relies on the (post_id, user_id) primary key: a second like
+// by the same user is a no-op, not a second row.
+type LikeRepository struct{}
 
 var (
 	likeRepositoryInstance *LikeRepository
@@ -26,31 +20,27 @@ var (
 
 func NewLikeRepository() *LikeRepository {
 	likeRepositoryOnce.Do(func() {
-		r := &LikeRepository{rows: make(map[likeKey]models.Like)}
-		database.RegisterTable(func() { r.rows = make(map[likeKey]models.Like) })
-		likeRepositoryInstance = r
+		likeRepositoryInstance = &LikeRepository{}
 	})
 	return likeRepositoryInstance
 }
 
-// Add is INSERT ... ON CONFLICT DO NOTHING: inserted reports whether a row was added.
+// Add reports whether a row was inserted.
 func (r *LikeRepository) Add(ctx context.Context, postId, userId uint64) mo.Result[bool] {
-	defer database.WriteLock(ctx)()
-	k := likeKey{postId, userId}
-	if _, ok := r.rows[k]; ok {
-		return mo.Ok(false)
+	tag, err := database.Conn(ctx).Exec(ctx,
+		`INSERT INTO likes (post_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, postId, userId)
+	if err != nil {
+		return mo.Err[bool](database.Err(err))
 	}
-	r.rows[k] = models.Like{PostId: postId, UserId: userId, CreatedAt: time.Now()}
-	return mo.Ok(true)
+	return mo.Ok(tag.RowsAffected() == 1)
 }
 
 // Remove reports whether a row was deleted.
 func (r *LikeRepository) Remove(ctx context.Context, postId, userId uint64) mo.Result[bool] {
-	defer database.WriteLock(ctx)()
-	k := likeKey{postId, userId}
-	if _, ok := r.rows[k]; !ok {
-		return mo.Ok(false)
+	tag, err := database.Conn(ctx).Exec(ctx,
+		`DELETE FROM likes WHERE post_id = $1 AND user_id = $2`, postId, userId)
+	if err != nil {
+		return mo.Err[bool](database.Err(err))
 	}
-	delete(r.rows, k)
-	return mo.Ok(true)
+	return mo.Ok(tag.RowsAffected() == 1)
 }

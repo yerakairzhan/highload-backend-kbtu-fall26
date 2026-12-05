@@ -6,9 +6,9 @@ import (
 	"strconv"
 	"time"
 
-	"sis2/internal/common"
-	"sis2/internal/common/config"
-	"sis2/internal/common/errs"
+	"sis4/internal/common"
+	"sis4/internal/common/config"
+	"sis4/internal/common/errs"
 
 	"github.com/golang-jwt/jwt/v5"
 )

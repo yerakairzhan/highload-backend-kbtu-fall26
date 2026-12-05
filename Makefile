@@ -2,7 +2,7 @@ BUILD_DIR = bin
 BINARY ?= blog_platform
 
 # Binaries baked into the image; entrypoint.sh picks one at runtime.
-SERVICES ?= blog_platform loadgen
+SERVICES ?= blog_platform like_worker seed loadgen
 
 TOOLS = $(shell cat tools.txt)
 

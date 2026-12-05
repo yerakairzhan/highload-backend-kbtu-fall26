@@ -5,18 +5,19 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"regexp"
 	"sync"
 	"time"
 
-	"sis2/internal/backend/security"
-	"sis2/internal/common"
-	"sis2/internal/common/config"
-	"sis2/internal/common/errs"
-	"sis2/internal/pb"
-	"sis2/internal/repository"
-	"sis2/internal/repository/database"
-	"sis2/internal/repository/database/models"
+	"sis4/internal/backend/security"
+	"sis4/internal/common"
+	"sis4/internal/common/config"
+	"sis4/internal/common/errs"
+	"sis4/internal/pb"
+	"sis4/internal/repository"
+	"sis4/internal/repository/database"
+	"sis4/internal/repository/database/models"
 
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/crypto/bcrypt"
@@ -85,6 +86,9 @@ func (s *AuthService) Register(ctx context.Context, req *pb.RegisterRequest) (*p
 // usernames exist.
 func (s *AuthService) Login(ctx context.Context, req *pb.LoginRequest) (*pb.AuthTokens, error) {
 	found := repository.User().FindByUsername(ctx, req.GetUsername())
+	if found.IsError() && !errors.Is(found.Error(), errs.ErrNotFound) {
+		return nil, found.Error()
+	}
 	hash := s.dummyHash
 	if found.IsOk() {
 		hash = found.MustGet().PasswordHash
@@ -102,23 +106,29 @@ func (s *AuthService) RefreshToken(ctx context.Context, req *pb.RefreshTokenRequ
 	hash := sha256.Sum256([]byte(req.GetRefreshToken()))
 	var user *models.User
 	var family [16]byte
+	var reused *[16]byte
 	err := database.Transactional(ctx, func(ctx context.Context) error {
 		found := repository.RefreshToken().Find(ctx, hash)
-		if found.IsError() {
+		if errors.Is(found.Error(), errs.ErrNotFound) {
 			return errs.ErrTokenInvalid.AddErrf("unknown refresh token")
+		}
+		if found.IsError() {
+			return found.Error()
 		}
 		token := found.MustGet()
 		switch {
 		case token.Revoked:
 			return errs.ErrTokenInvalid.AddErrf("refresh token revoked")
 		case token.Used:
-			repository.RefreshToken().RevokeFamily(ctx, token.Family)
+			reused = &token.Family
 			log.WithContext(ctx).Warnf("Refresh token reused for user %d: login revoked", token.UserId)
-			return errs.ErrTokenInvalid.AddErrf("refresh token already used: this login is revoked")
+			return nil
 		case time.Now().After(token.ExpiresAt):
 			return errs.ErrTokenInvalid.AddErrf("refresh token expired")
 		}
-		repository.RefreshToken().MarkUsed(ctx, hash)
+		if err := repository.RefreshToken().MarkUsed(ctx, hash); err != nil {
+			return err
+		}
 		result := repository.User().FindById(ctx, token.UserId)
 		if result.IsError() {
 			return errs.ErrTokenInvalid.AddErrf("user no longer exists")
@@ -128,6 +138,14 @@ func (s *AuthService) RefreshToken(ctx context.Context, req *pb.RefreshTokenRequ
 	})
 	if err != nil {
 		return nil, err
+	}
+	if reused != nil {
+		// After the transaction: returning an error inside it would roll the
+		// revocation back.
+		if err = repository.RefreshToken().RevokeFamily(ctx, *reused); err != nil {
+			return nil, err
+		}
+		return nil, errs.ErrTokenInvalid.AddErrf("refresh token already used: this login is revoked")
 	}
 	return s.issueTokens(ctx, user, family)
 }
@@ -149,9 +167,12 @@ func (s *AuthService) issueTokens(ctx context.Context, user *models.User, family
 	_, _ = rand.Read(raw[:])
 	refresh := base64.RawURLEncoding.EncodeToString(raw[:])
 	refreshExpires := now.Add(cfg.RefreshTTL)
-	repository.RefreshToken().Save(ctx, &models.RefreshToken{
+	err = repository.RefreshToken().Save(ctx, &models.RefreshToken{
 		Hash: sha256.Sum256([]byte(refresh)), UserId: user.Id, Family: family, ExpiresAt: refreshExpires,
 	})
+	if err != nil {
+		return nil, err
+	}
 	return &pb.AuthTokens{
 		AccessToken:      proto.String(access),
 		AccessExpiresAt:  timestamppb.New(accessExpires),

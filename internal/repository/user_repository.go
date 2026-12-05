@@ -3,19 +3,17 @@ package repository
 import (
 	"context"
 	"sync"
+	"time"
 
-	"sis2/internal/common/errs"
-	"sis2/internal/repository/database"
-	"sis2/internal/repository/database/models"
+	"sis4/internal/common/errs"
+	"sis4/internal/repository/database"
+	"sis4/internal/repository/database/models"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/samber/mo"
 )
 
-// UserRepository keeps a unique index on username.
-type UserRepository struct {
-	BaseRepository[models.User, *models.User]
-	byUsername map[string]uint64
-}
+type UserRepository struct{}
 
 var (
 	userRepositoryInstance *UserRepository
@@ -24,49 +22,59 @@ var (
 
 func NewUserRepository() *UserRepository {
 	userRepositoryOnce.Do(func() {
-		r := &UserRepository{
-			BaseRepository: newBaseRepository[models.User, *models.User](),
-			byUsername:     make(map[string]uint64),
-		}
-		database.RegisterTable(func() { r.byUsername = make(map[string]uint64) })
-		userRepositoryInstance = r
+		userRepositoryInstance = &UserRepository{}
 	})
 	return userRepositoryInstance
 }
 
-func (r *UserRepository) Create(ctx context.Context, model *models.User) mo.Result[*models.User] {
-	defer database.WriteLock(ctx)()
-	if _, taken := r.byUsername[model.Username]; taken {
-		return mo.Err[*models.User](errs.ErrAlreadyExists.AddErrf("username %q", model.Username))
+const userColumns = `id, username, display_name, bio, password_hash, created_at, updated_at`
+
+func scanUser(row pgx.Row) mo.Result[*models.User] {
+	var u models.User
+	err := row.Scan(&u.Id, &u.Username, &u.DisplayName, &u.Bio, &u.PasswordHash, &u.CreatedAt, &u.UpdatedAt)
+	if err != nil {
+		return mo.Err[*models.User](database.Err(err))
 	}
-	created := r.insert(model)
-	r.byUsername[created.Username] = created.Id
-	return mo.Ok(created)
+	return mo.Ok(&u)
+}
+
+// usernameErr reports a broken UNIQUE (username) as "already exists".
+func usernameErr(err error, username string) error {
+	if database.IsUniqueViolation(err) {
+		return errs.ErrAlreadyExists.AddErrf("username %q", username)
+	}
+	return database.Err(err)
+}
+
+func (r *UserRepository) Create(ctx context.Context, model *models.User) mo.Result[*models.User] {
+	model.Id = database.NextId()
+	model.Touch(time.Now())
+	_, err := database.Conn(ctx).Exec(ctx,
+		`INSERT INTO users (`+userColumns+`) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		model.Id, model.Username, model.DisplayName, model.Bio, model.PasswordHash, model.CreatedAt, model.UpdatedAt)
+	if err != nil {
+		return mo.Err[*models.User](usernameErr(err, model.Username))
+	}
+	return mo.Ok(model)
+}
+
+func (r *UserRepository) FindById(ctx context.Context, id uint64) mo.Result[*models.User] {
+	return scanUser(database.Conn(ctx).QueryRow(ctx, `SELECT `+userColumns+` FROM users WHERE id = $1`, id))
 }
 
 func (r *UserRepository) FindByUsername(ctx context.Context, username string) mo.Result[*models.User] {
-	defer database.ReadLock(ctx)()
-	id, ok := r.byUsername[username]
-	if !ok {
-		return mo.Err[*models.User](errs.ErrNotFound.AddErrf("username %q", username))
-	}
-	out := *r.tbl.rows[id]
-	return mo.Ok(&out)
+	return scanUser(database.Conn(ctx).QueryRow(ctx, `SELECT `+userColumns+` FROM users WHERE username = $1`, username))
 }
 
-// Rename moves the unique index entry; the caller holds a transaction.
-func (r *UserRepository) Rename(ctx context.Context, id uint64, username string) mo.Result[*models.User] {
-	defer database.WriteLock(ctx)()
-	if owner, taken := r.byUsername[username]; taken && owner != id {
-		return mo.Err[*models.User](errs.ErrAlreadyExists.AddErrf("username %q", username))
+// UpdateProfile changes only the fields that are not nil.
+func (r *UserRepository) UpdateProfile(ctx context.Context, id uint64, username, displayName, bio *string) mo.Result[*models.User] {
+	row := database.Conn(ctx).QueryRow(ctx, `
+		UPDATE users SET username = COALESCE($2, username), display_name = COALESCE($3, display_name),
+			bio = COALESCE($4, bio), updated_at = now()
+		WHERE id = $1 RETURNING `+userColumns, id, username, displayName, bio)
+	found := scanUser(row)
+	if found.IsError() && username != nil {
+		return mo.Err[*models.User](usernameErr(found.Error(), *username))
 	}
-	row, ok := r.tbl.rows[id]
-	if !ok {
-		return mo.Err[*models.User](errs.ErrNotFound.AddErrf("user %d", id))
-	}
-	delete(r.byUsername, row.Username)
-	row.Username = username
-	r.byUsername[username] = id
-	out := *row
-	return mo.Ok(&out)
+	return found
 }

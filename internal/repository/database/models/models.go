@@ -3,7 +3,7 @@ package models
 import (
 	"time"
 
-	"sis2/internal/pb"
+	"sis4/internal/pb"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -39,7 +39,8 @@ type Post struct {
 	Version      int32 // optimistic lock
 }
 
-const postExcerptLen = 300
+// PostExcerptLen is how much of the body a list page carries.
+const PostExcerptLen = 300
 
 func (p *Post) ToProto() *pb.Post {
 	return &pb.Post{
@@ -56,16 +57,6 @@ func (p *Post) ToProto() *pb.Post {
 		CreatedAt:    timestamppb.New(p.CreatedAt),
 		UpdatedAt:    timestamppb.New(p.UpdatedAt),
 	}
-}
-
-// ToProtoExcerpt is the list-page shape: the body is cut to an excerpt, the
-// full text comes from GetPost.
-func (p *Post) ToProtoExcerpt() *pb.Post {
-	out := p.ToProto()
-	if len(p.Body) > postExcerptLen {
-		out.Body = proto.String(p.Body[:postExcerptLen])
-	}
-	return out
 }
 
 type Comment struct {
@@ -100,15 +91,6 @@ type Like struct {
 	PostId    uint64
 	UserId    uint64
 	CreatedAt time.Time
-}
-
-// IdempotencyKey remembers which entity a create produced, scoped to its author.
-type IdempotencyKey struct {
-	UserId      uint64
-	Key         string
-	RequestHash [32]byte // the same key with a different payload is rejected
-	EntityId    uint64
-	CreatedAt   time.Time
 }
 
 type User struct {

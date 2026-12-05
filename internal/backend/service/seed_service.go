@@ -2,14 +2,15 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"strings"
+	"time"
 
-	"sis2/internal/common/config"
-	"sis2/internal/pb"
-	"sis2/internal/repository"
-	"sis2/internal/repository/database/models"
+	"sis4/internal/common/config"
+	"sis4/internal/pb"
+	"sis4/internal/repository/database"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -53,27 +54,49 @@ func SeedUsername(i int) string {
 	return fmt.Sprintf("user_%04d", i)
 }
 
-// Seed fills the store from a fixed RNG seed, so every run and every protocol
-// reads exactly the same bytes. It writes through the repositories directly:
-// seeding is a bulk load, not user traffic.
+// Seed fills an empty database from a fixed RNG seed, so every run reads the
+// same data. It bulk-loads with COPY: seeding is not user traffic. Running it
+// again is a no-op.
 func Seed(ctx context.Context, cfg config.SeedConfig) error {
+	if empty, err := database.IsEmpty(ctx, "users"); err != nil || !empty {
+		return err
+	}
 	r := rand.New(rand.NewPCG(42, 2026))
-	// One bcrypt hash for everyone: hashing per user would make startup slow.
+	now := time.Now()
+	// One bcrypt hash for everyone: hashing per user would make seeding slow.
 	hash, err := bcrypt.GenerateFromPassword([]byte(cfg.UserPassword), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
-	users := make([]*models.User, max(1, cfg.Users))
-	for i := range users {
-		result := repository.User().Create(ctx, &models.User{Username: SeedUsername(i + 1), PasswordHash: hash})
-		if result.IsError() {
-			return result.Error()
-		}
-		users[i] = result.MustGet()
+	type user struct {
+		id   uint64
+		name string
 	}
-	pickUser := func() *models.User { return users[r.IntN(len(users))] }
+	users := make([]user, max(1, cfg.Users))
+	userRows := make([][]any, len(users))
+	for i := range users {
+		users[i] = user{database.NextId(), SeedUsername(i + 1)}
+		userRows[i] = []any{users[i].id, users[i].name, hash, now, now}
+	}
+	err = database.CopyFrom(ctx, "users", []string{"id", "username", "password_hash", "created_at", "updated_at"}, userRows)
+	if err != nil {
+		return err
+	}
+	pickUser := func() user { return users[r.IntN(len(users))] }
 
-	for range cfg.Posts {
+	var posts, tagRows, comments [][]any
+	flush := func() error {
+		err := errors.Join(
+			database.CopyFrom(ctx, "posts", []string{"id", "author_id", "author_name", "title", "body", "tags",
+				"status", "comment_count", "created_at", "updated_at"}, posts),
+			database.CopyFrom(ctx, "post_tags", []string{"tag", "post_id"}, tagRows),
+			database.CopyFrom(ctx, "comments", []string{"id", "post_id", "parent_id", "author_id", "author_name",
+				"body", "created_at", "updated_at"}, comments),
+		)
+		posts, tagRows, comments = posts[:0], tagRows[:0], comments[:0]
+		return err
+	}
+	for i := range cfg.Posts {
 		tags := make([]string, 0, 3)
 		for len(tags) < 3 {
 			if t := seedTags[r.IntN(len(seedTags))]; !containsTag(tags, t) {
@@ -81,17 +104,13 @@ func Seed(ctx context.Context, cfg config.SeedConfig) error {
 			}
 		}
 		title := strings.TrimSpace(seedText(r, 40+r.IntN(40)))
-		author := pickUser()
-		post := repository.Post().Create(ctx, &models.Post{
-			AuthorId:   author.Id,
-			AuthorName: author.Name(),
-			Title:      title,
-			Body:       "# " + title + "\n\n" + seedText(r, seedPostBodyBytes),
-			Tags:       tags,
-			Status:     pb.PostStatus_POST_STATUS_PUBLISHED,
-			Version:    1,
-		}).MustGet()
-
+		author, postId := pickUser(), database.NextId()
+		posts = append(posts, []any{postId, author.id, author.name, title,
+			"# " + title + "\n\n" + seedText(r, seedPostBodyBytes), tags,
+			int32(pb.PostStatus_POST_STATUS_PUBLISHED), cfg.CommentsPerPost, now, now})
+		for _, t := range tags {
+			tagRows = append(tagRows, []any{t, postId})
+		}
 		var topLevel []uint64
 		for range cfg.CommentsPerPost {
 			var parent *uint64
@@ -99,22 +118,18 @@ func Seed(ctx context.Context, cfg config.SeedConfig) error {
 				p := topLevel[r.IntN(len(topLevel))]
 				parent = &p
 			}
-			commenter := pickUser()
-			c := repository.Comment().Create(ctx, &models.Comment{
-				PostId:     post.Id,
-				ParentId:   parent,
-				AuthorId:   commenter.Id,
-				AuthorName: commenter.Name(),
-				Body:       seedText(r, seedCommentBytes),
-			}).MustGet()
+			commenter, id := pickUser(), database.NextId()
+			comments = append(comments, []any{id, postId, parent, commenter.id, commenter.name,
+				seedText(r, seedCommentBytes), now, now})
 			if parent == nil {
-				topLevel = append(topLevel, c.Id)
+				topLevel = append(topLevel, id)
 			}
 		}
-		repository.Post().Update(ctx, post.Id, func(p *models.Post) error {
-			p.CommentCount = uint64(cfg.CommentsPerPost)
-			return nil
-		})
+		if (i+1)%500 == 0 || i+1 == cfg.Posts {
+			if err = flush(); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
