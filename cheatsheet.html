@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>System Design Cheat Sheet (1 sheet, 2 sides)</title>
+<style>
+  @page { size: A4; margin: 6mm; }
+  * { box-sizing: border-box; }
+  body { font: 8.2pt/1.2 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: #111; margin: 0; }
+  .sheet { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 2.5mm;
+           height: 284mm; page-break-after: always; break-after: page; }
+  .sheet:last-child { page-break-after: auto; break-after: auto; }
+  .cell { border: 1px solid #222; border-radius: 2mm; padding: 1.4mm 2mm; overflow: hidden; min-height: 0; }
+  h1 { font-size: 10pt; margin: 0 0 0.6mm; padding-bottom: 0.4mm; border-bottom: 1.4px solid #222; }
+  h1 small { font-weight: normal; font-size: 6.8pt; color: #444; }
+  h2 { font-size: 7.4pt; margin: 0.9mm 0 0.3mm; background: #ececec; padding: 0 1mm; border-radius: 1mm; }
+  p, ul { margin: 0 0 0.35mm; }
+  ul { padding-left: 3mm; }
+  pre { font-family: Menlo, Consolas, monospace; font-size: 6.5pt; line-height: 1.15; margin: 0.3mm 0; padding: 0.5mm 1mm;
+        background: #f6f6f6; border: 0.5px solid #bbb; white-space: pre-wrap; word-break: break-word; }
+  table { border-collapse: collapse; width: 100%; margin: 0.3mm 0; }
+  th, td { border: 0.5px solid #888; padding: 0 1mm; text-align: left; font-size: 7.3pt; vertical-align: top; }
+  th { background: #e2e2e2; }
+  .dg { width: 100%; margin: 0.4mm 0; }
+  .dg svg { width: 100%; height: auto; display: block; }
+</style>
+</head>
+<body>
+
+<!-- ================= SIDE 1 ================= -->
+<div class="sheet">
+
+<div class="cell">
+<h1>1. CHAT (WhatsApp) <small>real-time delivery · order · receipts</small></h1>
+<p><b>Core:</b> deliver a message to chat members. <b>NFR:</b> 99.99%, p99 &lt; 200 ms, no loss after ack, order per chat, at-least-once + dedup, E2EE (server sees ciphertext).</p>
+<p><b>Numbers (2B DAU):</b> 4.6M RPS, peak 14M · 400M sockets ÷ 100k = <b>4000 gateways</b> · text 8 TB/day, media 0.8 PB/day (object store).</p>
+<div class="dg" data-d="chat"></div>
+<pre>User · Device(push_token,pub_key) · Chat(type) · ChatMember(chat,user)
+Message(id,chat_id,sender,ciphertext,media_id,client_msg_id,ts)
+MessageReceipt(msg,user,status) one row per recipient · Presence: Redis TTL</pre>
+<pre>POST /chats/{id}/messages {client_msg_id,…}   GET …/messages?before=&amp;limit=50
+POST /chats/{id}/receipts {up_to_id,status}   POST /media → upload_url (presigned)
+WS: message.new · receipt.update · presence.update · ack · typing</pre>
+<ul>
+<li>Persist → ack → deliver. Dedup by <b>client_msg_id</b>. Shard DB + Kafka partition by <b>chat_id</b> (order, history query).</li>
+<li>Session store (Redis user→gateway) finds the recipient's gateway. Group: save once, workers batch per gateway.</li>
+<li>Offline: inbox + push (APNs/FCM); on reconnect client sends last_seen_id, server replays.</li>
+<li><b>Failures:</b> worker crash → redelivery + dedup · gateway crash → jittered reconnect · hot group → hot partition.</li>
+</ul>
+</div>
+
+<div class="cell">
+<h1>2. NEWS FEED (Instagram) <small>fan-out · hot keys</small></h1>
+<p><b>Core:</b> open the feed (140× more often than posting). <b>NFR:</b> 99.99%, feed p99 &lt; 1 s, durable posts, eventual consistency (seconds).</p>
+<p><b>Numbers (1B DAU):</b> 231k RPS, peak 693k · 137M posts/day = 1.6k write RPS · photos 100 PB/yr · <b>pull</b> 23M lookups/s (~2300 nodes) vs <b>push</b> 160k inserts/s (145× less) · star with 100M followers = 1M× a normal post.</p>
+<div class="dg" data-d="feed"></div>
+<pre>User · Post(id,user_id,description,image_url,ts) · Follow(follower,followee) idx followee
+Feed(user_id, post_id, ts) newest first, capped ~500 (24 B each → 12 TB)</pre>
+<pre>POST /media → upload_url   POST /posts {media_id,description} → 201
+GET /feed?cursor=&amp;limit=20 → {posts[], next_cursor}</pre>
+<ul>
+<li><b>Hybrid fan-out:</b> push into followers' Feed for normal authors; for stars (&gt; ~10k followers) no push, pulled and merged at read time. Skip push to inactive users.</li>
+<li>Read = 1 lookup in Feed store + star posts, then hydrate from Post cache. Cursor pagination (new posts keep arriving).</li>
+<li>Fan-out async via Kafka; insert (user,post) is idempotent; deletes/unfollows filtered at read.</li>
+<li><b>Failures:</b> queue down → feeds lag, catch up · feed store down → fall back to pull · viral post → cache + CDN.</li>
+</ul>
+</div>
+
+<div class="cell">
+<h1>3. URL SHORTENER <small>ID generation · key-value · read-heavy</small></h1>
+<p><b>Core:</b> redirect code → URL. <b>FR:</b> create, redirect, TTL (default 7 d), custom alias (409 if taken). <b>NFR:</b> 99.99%, redirect p99 &lt; 100 ms, no loss, expired/unknown = 404.</p>
+<p><b>Numbers (1M DAU, 100:1):</b> 231 RPS, peak 693 (write 2.3, read 229) · 200k links/day × 160 B = 12 GB/yr, 60 GB/5 y · 365M links → 62⁵ = 916M ok, use <b>6 chars</b>.</p>
+<div class="dg" data-d="url"></div>
+<pre>Link(code PK varchar16, long_url, created_at, expires_at)  — KV DB with TTL, shard hash(code)</pre>
+<pre>POST /v1/links {long_url,alias?,ttl_days?} → 201 {code,short_url}   400/409/429
+GET /{code} → 302 Location: long_url   404   (301 is cached forever, TTL would break)</pre>
+<ul>
+<li><b>Code = counter + base62.</b> Each app server takes a range of 1000 numbers; a crash loses only the unused rest (57B codes, 365M needed).</li>
+<li>Hide order: code = base62((n·K) mod 62⁶), K odd and not a multiple of 31 (bijection, no collisions).</li>
+<li>Alias 7-16 chars, generated codes exactly 6 → never overlap. Insert always conditional (if not exists).</li>
+<li>Cache-aside, TTL = min(remaining life, 1 h); negative-cache unknown codes 1 min.</li>
+<li><b>Failures:</b> counter down → ranges last, reads fine · cache down → DB takes ~700 RPS · viral link → local cache.</li>
+</ul>
+</div>
+
+<div class="cell">
+<h1>4. VIDEO (YouTube) <small>upload · async processing · CDN</small></h1>
+<p><b>Core:</b> watch smoothly anywhere. <b>FR:</b> upload, stream, title/thumbnail, title search. <b>NFR:</b> start &lt; 2 s, 99.99% watch, uploads never lost, processing takes minutes.</p>
+<p><b>Numbers (500M DAU, assumed):</b> 2.5B views/day = 29k RPS (peak 90k) · 500k uploads/day = 6 RPS · 500k × 100 MB × 3 renditions = 150 TB/day = <b>55 PB/yr</b> · egress ≈ TB/s → CDN only.</p>
+<div class="dg" data-d="video"></div>
+<pre>Video(id,owner,title,status[uploading|processing|ready|failed]) · Rendition(video,quality,manifest_url)</pre>
+<pre>POST /videos {title,size} → video_id + chunk upload urls (resumable)
+POST /videos/{id}/complete · GET /videos/{id} → status, manifest_url · GET /search?q=</pre>
+<ul>
+<li>Client uploads chunks straight to object store; event → queue → workers encode 240p…1080p + thumbnails as HLS/DASH chunks + manifest (adaptive bitrate).</li>
+<li>Status state machine; only <b>ready</b> is watchable. Transcode job idempotent per (video, quality), DLQ after N tries.</li>
+<li>Views counted async via Kafka (no DB write per view). Hot videos on CDN edge, long tail from origin, old ones to cold storage.</li>
+<li><b>Failures:</b> worker dies → job re-queued · upload cut → resume by chunk · viral video → CDN absorbs.</li>
+</ul>
+</div>
+
+</div>
+
+<!-- ================= SIDE 2 ================= -->
+<div class="sheet">
+
+<div class="cell">
+<h1>5. NOTIFICATIONS <small>queues · retry · idempotency · rate limit</small></h1>
+<p><b>Core:</b> deliver an event on the right channel, once in effect. <b>FR:</b> push/email/SMS, preferences, templates, priority (OTP &gt; marketing), status. <b>NFR:</b> 99.99%, OTP p99 &lt; 5 s, no loss.</p>
+<p><b>Numbers (100M DAU):</b> 10/user/day = 1B/day = 11.6k RPS (peak 35k) · blast to 50M must not starve OTP · log 90 d × 1 KB × 1B = 90 TB.</p>
+<div class="dg" data-d="notif"></div>
+<pre>Notification(id,user,type,channel,payload,status,idempotency_key) · DeliveryAttempt(notif,n,result)
+UserPreference(user,channel,type,enabled) · DeviceToken · Template</pre>
+<pre>POST /notifications {user|segment,type,template,params,priority,idempotency_key} → 202 {id}
+GET /notifications/{id} · PUT /users/{id}/preferences</pre>
+<ul>
+<li>202 + queue: producers never wait for slow providers. <b>Separate topics per priority</b> so a blast never delays OTP.</li>
+<li><b>Exactly-once effect = at-least-once + dedup key</b> (checked in the API, the worker and, where supported, the provider).</li>
+<li>Retry: exponential backoff + jitter, after N tries → DLQ + alert. Blast: batch by segment, throttle (token bucket per provider). Secondary provider as failover.</li>
+<li><b>Failures:</b> provider down → retry/fallback/DLQ · crash after send before status → possible duplicate (dedup at provider) · queue lag → autoscale workers.</li>
+</ul>
+</div>
+
+<div class="cell">
+<h1>6. RIDE-HAILING (Uber) <small>geo index · high-rate writes · matching</small></h1>
+<p><b>Core:</b> match a rider with a nearby driver. <b>NFR:</b> match &lt; 5 s, location staleness &lt; 5-10 s, 99.99%, <b>a driver is never on two trips</b>, trip state durable.</p>
+<p><b>Numbers (assumed):</b> 1M drivers / 4 s = <b>250k writes/s</b> · latest only 1M × 50 B = 50 MB (RAM) · 20M rides/day = 230 RPS (peak 1k) · history 1 TB/day → Kafka + cold store.</p>
+<div class="dg" data-d="uber"></div>
+<pre>Driver(id,status[offline|available|on_trip]) · Rider · Location: Redis geo + TTL (latest only)
+Trip(id,rider,driver,pickup,dropoff,status[requested|matched|accepted|started|completed|cancelled])</pre>
+<pre>PUT /drivers/me/location · POST /trips {pickup,dropoff} · POST /trips/{id}/accept|reject|start|complete
+WS: offer · trip.update · driver.location</pre>
+<ul>
+<li>Geo index = in-memory cells (geohash/H3), sharded by region: radius query = own cell + neighbours, rank by ETA.</li>
+<li><b>No double assignment:</b> atomic claim (SETNX / compare-and-set on driver status) before the offer; 10-15 s offer timeout, then next candidate.</li>
+<li>Trip DB is SQL (ACID state machine). History appended via Kafka, not into the geo index. Hot area (stadium): finer cells.</li>
+<li><b>Failures:</b> geo shard down → replica, drivers republish within 4 s · matcher crash → trip stays requested, idempotent retry.</li>
+</ul>
+</div>
+
+<div class="cell">
+<h1>7. REFERENCE <small>numbers · formulas · tools</small></h1>
+<h2>Formulas</h2>
+<ul>
+<li>avg RPS = DAU × req/day ÷ 86 400 · peak = avg × 2-3 · 1M/day ≈ 12 RPS</li>
+<li>storage = items/day × size × 365 × years (× replicas, × 1.5 index)</li>
+<li>connections = DAU × % online · fan-out cost = writes/s × followers</li>
+<li>62⁵ = 916M · 62⁶ = 57B · 62⁷ = 3.5T</li>
+<li>One node: DB ~10k QPS · Redis ~100k ops/s · server ~100k sockets</li>
+</ul>
+<table>
+<tr><th>Availability</th><th>Downtime / yr</th><th>Latency</th><th></th></tr>
+<tr><td>99.9%</td><td>8.8 h</td><td>memory</td><td>100 ns</td></tr>
+<tr><td>99.99%</td><td>52 min</td><td>SSD</td><td>100 µs</td></tr>
+<tr><td>99.999%</td><td>5 min</td><td>same DC / cross-continent</td><td>0.5 ms / 150 ms</td></tr>
+</table>
+<p>Sizes: id 8-16 B · text 100-300 B · photo 0.2-3 MB · video min 10-50 MB.</p>
+<h2>Which tool</h2>
+<table>
+<tr><td>Relational, transactions</td><td>Postgres / MySQL (hard to shard)</td></tr>
+<tr><td>Huge writes, lookup by key</td><td>Cassandra / DynamoDB</td></tr>
+<tr><td>Cache, sessions, geo, counters</td><td>Redis</td></tr>
+<tr><td>Buffer, fan-out, order in partition</td><td>Kafka</td></tr>
+<tr><td>Files, media</td><td>Object store + CDN</td></tr>
+<tr><td>Search</td><td>Elasticsearch (not source of truth)</td></tr>
+<tr><td>Push to client</td><td>WebSocket / SSE</td></tr>
+<tr><td>Entry, auth, rate limit</td><td>LB / API gateway</td></tr>
+</table>
+<h2>Order of work (60 min)</h2>
+<p>core op 3 → FR/NFR 7 → estimates 8 → entities + main query 8 → API 8 → design 15 → deep dive + failures 11. Say every decision as <b>"X because Y, cost Z"</b>.</p>
+</div>
+
+<div class="cell">
+<h1>8. READY ANSWERS <small>reusable in any design</small></h1>
+<table>
+<tr><th style="width:24%">Topic</th><th>Answer</th></tr>
+<tr><td>No duplicates</td><td>client-generated id + conditional insert (<i>insert if not exists</i>); consumers idempotent</td></tr>
+<tr><td>No loss</td><td>persist first, then ack, then deliver; durable queue; replicas</td></tr>
+<tr><td>Exactly-once effect</td><td>at-least-once delivery + dedup key</td></tr>
+<tr><td>Ordering</td><td>only within a key: partition Kafka and shard DB by that key (chat_id)</td></tr>
+<tr><td>Pagination</td><td>cursor (last id/time), never offset</td></tr>
+<tr><td>Celebrity / hot key</td><td>separate path (pull instead of push), cache + CDN, local in-process cache</td></tr>
+<tr><td>Retries</td><td>exponential backoff + jitter, cap attempts, DLQ + alert</td></tr>
+<tr><td>Cache</td><td>cache-aside, TTL ≤ data validity, negative cache for misses</td></tr>
+<tr><td>Consistency</td><td>strong only for money/ownership/state machines; eventual for feeds, counters, presence</td></tr>
+<tr><td>Sharding</td><td>shard key = the main query; hash for even load; avoid cross-shard queries</td></tr>
+<tr><td>Big files</td><td>presigned URL straight to object store; read through CDN</td></tr>
+<tr><td>Real-time</td><td>WebSocket gateways + session store (user→gateway); replay on reconnect</td></tr>
+<tr><td>Async work</td><td>queue + workers; API answers 202/201 after persisting</td></tr>
+<tr><td>Overload</td><td>rate limit (token bucket, 429), backpressure, autoscale workers by queue lag</td></tr>
+<tr><td>Availability</td><td>stateless services behind LB, replicated stores, failover, no single point</td></tr>
+<tr><td>Security</td><td>auth token in header (user id never in body), TLS, E2EE for private content</td></tr>
+<tr><td>Why 302 not 301</td><td>301 is cached by browsers, so TTL and control are lost</td></tr>
+</table>
+</div>
+
+</div>
+
+<script>
+/* ---------- hand-drawn (Excalidraw-like) diagram renderer ---------- */
+(function () {
+  var NS = 'http://www.w3.org/2000/svg';
+  var FILL = { y: '#fff3bf', b: '#d0ebff', g: '#d3f9d8', o: '#ffd8a8', p: '#e5dbff', c: '#c5f6fa', r: '#ffe3e3', w: '#ffffff' };
+  var INK = '#1e1e1e';
+
+  function rng(seed) { var a = seed; return function () { a |= 0; a = a + 0x6D2B79F5 | 0; var t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+  function el(name, attrs, parent) {
+    var e = document.createElementNS(NS, name);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+
+  function draw(host) {
+    var d = DIAGRAMS[host.getAttribute('data-d')];
+    var r = rng(d.seed || 7);
+    function w(a) { return (r() - 0.5) * 2 * a; }
+    var svg = el('svg', { viewBox: '0 0 ' + d.W + ' ' + d.H, xmlns: NS }, host);
+    el('defs', {}, svg);
+
+    function stroke(dstr, width) {
+      el('path', { d: dstr, fill: 'none', stroke: INK, 'stroke-width': width || 1.1, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, svg);
+    }
+    function rline(x1, y1, x2, y2, j, width) {
+      for (var i = 0; i < 2; i++) {
+        var mx = (x1 + x2) / 2 + w(j * 1.4), my = (y1 + y2) / 2 + w(j * 1.4);
+        stroke('M' + (x1 + w(j)) + ' ' + (y1 + w(j)) + ' Q' + mx + ' ' + my + ' ' + (x2 + w(j)) + ' ' + (y2 + w(j)), width);
+      }
+    }
+    function rrect(x, y, ww, hh, fill) {
+      el('rect', { x: x, y: y, width: ww, height: hh, rx: 3, fill: fill, stroke: 'none' }, svg);
+      var o = 2;
+      rline(x - o, y, x + ww + o, y, 0.9); rline(x + ww, y - o, x + ww, y + hh + o, 0.9);
+      rline(x + ww + o, y + hh, x - o, y + hh, 0.9); rline(x, y + hh + o, x, y - o, 0.9);
+    }
+    function rellipse(cx, cy, rx, ry, fill, part) {
+      if (fill) el('ellipse', { cx: cx, cy: cy, rx: rx, ry: ry, fill: fill, stroke: 'none' }, svg);
+      for (var pass = 0; pass < 2; pass++) {
+        var a0 = part === 'bottom' ? 0 : -0.2 + pass * 0.4, a1 = part === 'bottom' ? Math.PI : Math.PI * 2 + 0.25 + pass * 0.3;
+        var pts = [], steps = 28;
+        for (var i = 0; i <= steps; i++) {
+          var a = a0 + (a1 - a0) * i / steps;
+          pts.push((cx + Math.cos(a) * (rx + w(0.9))).toFixed(1) + ' ' + (cy + Math.sin(a) * (ry + w(0.9))).toFixed(1));
+        }
+        stroke('M' + pts.join(' L'));
+      }
+    }
+    function text(x, y, lines, size, anchor) {
+      var t = el('text', { x: x, y: y, 'text-anchor': anchor || 'middle', 'font-size': size, fill: INK,
+        'font-family': '"Segoe Print","Bradley Hand","Marker Felt","Chalkboard SE","Comic Sans MS",cursive' }, svg);
+      lines.forEach(function (ln, i) {
+        var ts = el('tspan', { x: x, dy: i === 0 ? 0 : size * 1.08 }, t);
+        ts.textContent = ln;
+      });
+      return t;
+    }
+
+    var N = {};
+    d.nodes.forEach(function (n) {
+      var id = n[0], type = n[1], x = n[2], y = n[3], ww = n[4], hh = n[5], label = n[6], col = FILL[n[7] || 'w'];
+      N[id] = { type: type, x: x, y: y, w: ww, h: hh, cx: x + ww / 2, cy: y + hh / 2 };
+      if (type === 'circle') rellipse(x + ww / 2, y + hh / 2, ww / 2, hh / 2, col);
+      else if (type === 'cyl') {
+        var ry = 5;
+        el('rect', { x: x, y: y + ry, width: ww, height: hh - 2 * ry, fill: col, stroke: 'none' }, svg);
+        el('ellipse', { cx: x + ww / 2, cy: y + hh - ry, rx: ww / 2, ry: ry, fill: col, stroke: 'none' }, svg);
+        rline(x, y + ry, x, y + hh - ry, 0.7); rline(x + ww, y + ry, x + ww, y + hh - ry, 0.7);
+        rellipse(x + ww / 2, y + hh - ry, ww / 2, ry, null, 'bottom');
+        rellipse(x + ww / 2, y + ry, ww / 2, ry, col);
+      } else if (type === 'queue') {
+        rrect(x, y, ww, hh, col);
+        rline(x + ww * 0.7, y + 2, x + ww * 0.7, y + hh - 2, 0.5, 0.9);
+        rline(x + ww * 0.85, y + 2, x + ww * 0.85, y + hh - 2, 0.5, 0.9);
+      } else rrect(x, y, ww, hh, col);
+      var size = n[8] || 8.6, ls = label.split('\n');
+      var tw = type === 'queue' ? ww * 0.7 : ww;
+      text(x + tw / 2, y + hh / 2 - (ls.length - 1) * size * 0.54 + size * 0.34 + (type === 'cyl' ? 3 : 0), ls, size);
+    });
+
+    function edgePoint(n, tx, ty) {
+      var dx = tx - n.cx, dy = ty - n.cy, len = Math.sqrt(dx * dx + dy * dy) || 1;
+      var t;
+      if (n.type === 'circle') t = 1 / Math.sqrt(Math.pow(dx / (n.w / 2), 2) + Math.pow(dy / (n.h / 2), 2));
+      else t = Math.min(dx ? (n.w / 2) / Math.abs(dx) : 1e9, dy ? (n.h / 2) / Math.abs(dy) : 1e9);
+      return { x: n.cx + dx * t, y: n.cy + dy * t, ux: dx / len, uy: dy / len };
+    }
+    d.edges.forEach(function (e) {
+      var A = N[e[0]], B = N[e[1]], label = e[2], ox = e[3] || 0, oy = e[4] || 0, both = e[5];
+      var p1 = edgePoint(A, B.cx, B.cy), p2 = edgePoint(B, A.cx, A.cy);
+      var gap = 2.5;
+      var x1 = p1.x + p1.ux * gap, y1 = p1.y + p1.uy * gap, x2 = p2.x + p2.ux * gap, y2 = p2.y + p2.uy * gap;
+      rline(x1, y1, x2, y2, 0.8, 1.15);
+      function head(x, y, ux, uy) {
+        var L = 6, a = 0.45, bx = ux, by = uy;
+        [a, -a].forEach(function (s) {
+          var cs = Math.cos(s), sn = Math.sin(s);
+          var hx = x + (bx * cs - by * sn) * L, hy = y + (bx * sn + by * cs) * L;
+          stroke('M' + x + ' ' + y + ' L' + (hx + w(0.4)) + ' ' + (hy + w(0.4)), 1.15);
+        });
+      }
+      head(x2, y2, (x1 - x2) / Math.hypot(x1 - x2, y1 - y2), (y1 - y2) / Math.hypot(x1 - x2, y1 - y2));
+      if (both) head(x1, y1, (x2 - x1) / Math.hypot(x1 - x2, y1 - y2), (y2 - y1) / Math.hypot(x1 - x2, y1 - y2));
+      if (label) {
+        var ls = label.split('\n'), mx = (x1 + x2) / 2 + ox, my = (y1 + y2) / 2 + oy, size = 7.2;
+        var wd = Math.max.apply(null, ls.map(function (s) { return s.length; })) * size * 0.5 + 3;
+        el('rect', { x: mx - wd / 2, y: my - size * 0.8, width: wd, height: ls.length * size * 1.1 + 1.5, fill: '#fff', opacity: 0.88, rx: 1.5 }, svg);
+        text(mx, my + size * 0.1, ls, size);
+      }
+    });
+    (d.notes || []).forEach(function (nt) { text(nt[0], nt[1], nt[2].split('\n'), nt[3] || 7.2, nt[4] || 'start'); });
+  }
+
+  var DIAGRAMS = {
+    chat: { W: 360, H: 174, seed: 3,
+      nodes: [
+        ['A', 'circle', 2, 56, 46, 46, 'Client\nA', 'y'],
+        ['GW', 'box', 62, 56, 64, 46, 'WS gateways\n×4000', 'b'],
+        ['CS', 'box', 150, 56, 56, 46, 'Chat\nservice', 'b'],
+        ['DB', 'cyl', 252, 0, 104, 48, 'Message DB\nCassandra\nshard chat_id', 'g', 7.6],
+        ['K', 'queue', 252, 60, 104, 34, 'Kafka\npart. chat_id', 'o', 7.8],
+        ['DW', 'box', 252, 108, 104, 30, 'Delivery workers', 'b'],
+        ['SS', 'cyl', 112, 112, 110, 48, 'Session store\nRedis user→gw', 'p', 7.6],
+        ['B', 'circle', 2, 114, 46, 46, 'Client\nB', 'y']
+      ],
+      edges: [
+        ['A', 'GW', 'send', 0, -8], ['GW', 'CS', '', 0, 0],
+        ['CS', 'DB', '1 persist', -12, -8], ['CS', 'K', '2 publish', 0, -10], ['K', 'DW', '', 0, 0],
+        ['DW', 'SS', 'where is B?', 0, -9], ['SS', 'GW', 'gateway', -18, 2], ['GW', 'B', 'push', -14, 14]
+      ],
+      notes: [[56, 172, 'offline → inbox + push (APNs/FCM)', 7, 'start']] },
+
+    feed: { W: 360, H: 168, seed: 11,
+      nodes: [
+        ['C', 'circle', 2, 56, 44, 44, 'Client', 'y'],
+        ['API', 'box', 62, 60, 48, 36, 'LB /\nAPI', 'b'],
+        ['PS', 'box', 132, 10, 62, 36, 'Post\nservice', 'b'],
+        ['FS', 'box', 132, 114, 62, 36, 'Feed\nservice', 'b'],
+        ['PDB', 'cyl', 226, 0, 76, 42, 'Posts DB', 'g'],
+        ['K', 'queue', 226, 56, 76, 28, 'Kafka', 'o'],
+        ['W', 'box', 300, 52, 58, 36, 'Fan-out\nworkers', 'b', 7.8],
+        ['FD', 'cyl', 290, 98, 68, 50, 'Feed store\nRedis zset', 'p', 7.6],
+        ['PC', 'cyl', 218, 128, 62, 36, 'Post\ncache', 'p', 7.6]
+      ],
+      edges: [
+        ['C', 'API', '', 0, 0], ['API', 'PS', 'POST post', -2, -8], ['API', 'FS', 'GET feed', -4, 10],
+        ['PS', 'PDB', '', 0, 0], ['PS', 'K', '', 0, 0], ['K', 'W', '', 0, 0],
+        ['W', 'FD', 'insert\n(user,post)', 18, 0], ['FS', 'FD', 'top 20', 0, -10], ['FS', 'PC', 'hydrate', 0, 9]
+      ],
+      notes: [[60, 108, 'stars: pulled\nat read time', 6.8, 'start']] },
+
+    url: { W: 360, H: 150, seed: 5,
+      nodes: [
+        ['C', 'circle', 2, 52, 44, 44, 'Client', 'y'],
+        ['LB', 'box', 62, 56, 56, 38, 'LB\nrate limit', 'b'],
+        ['APP', 'box', 142, 56, 64, 38, 'App servers\n(stateless)', 'b', 7.8],
+        ['R', 'cyl', 252, 0, 100, 38, 'Redis cache', 'p'],
+        ['KV', 'cyl', 252, 52, 100, 48, 'KV DB + TTL\nshard hash(code)', 'g', 7.6],
+        ['CT', 'box', 252, 112, 100, 34, 'Counter\nranges of 1000', 'o', 7.8]
+      ],
+      edges: [
+        ['C', 'LB', '', 0, 0], ['LB', 'APP', '', 0, 0],
+        ['APP', 'R', 'read', -4, -4], ['R', 'KV', 'miss', 12, 0], ['APP', 'KV', 'create', 0, -9], ['APP', 'CT', 'range', -2, 10]
+      ] },
+
+    video: { W: 360, H: 160, seed: 9,
+      nodes: [
+        ['C', 'circle', 2, 56, 44, 44, 'Client', 'y'],
+        ['API', 'box', 70, 4, 52, 28, 'API', 'b'],
+        ['MD', 'cyl', 150, 0, 78, 38, 'Metadata DB', 'g', 7.6],
+        ['S3', 'cyl', 66, 104, 72, 46, 'S3 raw\nvideo', 'c', 7.8],
+        ['Q', 'queue', 160, 112, 62, 30, 'Queue', 'o'],
+        ['TW', 'box', 246, 106, 56, 42, 'Transcode\nworkers', 'b', 7.6],
+        ['S3O', 'cyl', 304, 52, 54, 54, 'S3 HLS\nchunks\n+manifest', 'c', 6.8],
+        ['CDN', 'box', 252, 6, 60, 30, 'CDN', 'p']
+      ],
+      edges: [
+        ['C', 'API', '1 create', -6, -6], ['API', 'MD', '', 0, 0], ['C', 'S3', '2 chunks', -14, 0],
+        ['S3', 'Q', '3 event', 0, -9], ['Q', 'TW', '', 0, 0], ['TW', 'S3O', '4', 8, 0],
+        ['S3O', 'CDN', '', 0, 0], ['CDN', 'C', '5 stream', 0, -9]
+      ] },
+
+    notif: { W: 360, H: 160, seed: 13,
+      nodes: [
+        ['P', 'box', 2, 52, 52, 40, 'Producers', 'y'],
+        ['API', 'box', 74, 52, 64, 40, 'API\nvalidate\n+ dedup key', 'b', 7.4],
+        ['K1', 'queue', 160, 12, 72, 28, 'high (OTP)', 'o', 7.6],
+        ['K2', 'queue', 160, 56, 72, 28, 'low (promo)', 'o', 7.6],
+        ['W', 'box', 252, 36, 58, 52, 'Channel\nworkers\nprefs·limit', 'b', 7.2],
+        ['PR', 'circle', 318, 36, 40, 52, 'APNs\nFCM\nSMS\nmail', 'g', 6.8],
+        ['ST', 'cyl', 150, 108, 82, 44, 'Status log\nCassandra', 'g', 7.4],
+        ['DLQ', 'box', 252, 114, 56, 30, 'DLQ\n+ alert', 'r', 7.6]
+      ],
+      edges: [
+        ['P', 'API', '202', 0, -8], ['API', 'K1', '', 0, 0], ['API', 'K2', '', 0, 0],
+        ['K1', 'W', '', 0, 0], ['K2', 'W', '', 0, 0], ['W', 'PR', '', 0, 0],
+        ['W', 'DLQ', 'after N\nfails', 22, 0], ['W', 'ST', '', 0, 0]
+      ],
+      notes: [[334, 108, 'retry:\nbackoff\n+ jitter', 6.6, 'middle']] },
+
+    uber: { W: 360, H: 164, seed: 17,
+      nodes: [
+        ['D', 'circle', 2, 4, 46, 46, 'Driver\napp', 'y'],
+        ['LS', 'box', 82, 12, 62, 34, 'Location\nservice', 'b', 7.8],
+        ['G', 'cyl', 184, 0, 98, 48, 'Geo index\nRedis GEO/H3', 'p', 7.6],
+        ['K', 'queue', 296, 12, 62, 30, 'Kafka\nhistory', 'o', 7.4],
+        ['R', 'circle', 2, 112, 46, 46, 'Rider\napp', 'y'],
+        ['TS', 'box', 82, 118, 62, 34, 'Trip\nservice', 'b', 7.8],
+        ['M', 'box', 184, 114, 98, 40, 'Matching\n(claim driver)', 'b'],
+        ['TD', 'cyl', 296, 108, 62, 50, 'Trip DB\nPostgres', 'g', 7.4]
+      ],
+      edges: [
+        ['D', 'LS', 'loc /4s', 0, -9], ['LS', 'G', '', 0, 0], ['LS', 'K', '', 0, 0],
+        ['R', 'TS', 'request', 0, -9], ['TS', 'M', '', 0, 0], ['M', 'G', 'nearby +\nclaim', 22, 0],
+        ['M', 'TD', '', 0, 0], ['M', 'D', 'offer (WS)', -8, 8]
+      ] }
+  };
+
+  document.querySelectorAll('.dg').forEach(draw);
+})();
+</script>
+</body>
+</html>

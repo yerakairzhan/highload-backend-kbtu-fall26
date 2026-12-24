@@ -143,21 +143,24 @@ Response: 201 { device_id }
 WebSocket: `GET /v1/ws` (upgrade, token auth).
 
 Server -> client:
+- `message.ack { client_msg_id, message_id }` (saved on the server = sent)
 - `message.new { chat_id, message }`
 - `receipt.update { chat_id, message_id, user_id, status }`
 - `presence.update { user_id, online, last_seen }`
 
 Client -> server:
+- `message.send { client_msg_id, chat_id, type, ciphertext, media_id? }` (main way to send)
 - `ack { message_id }` (delivered)
 - `typing { chat_id }`
 - `presence { online }`
 
+Fallback: if the WebSocket is down, the client sends with `POST /v1/chats/{chat_id}/messages` and the same `client_msg_id`, so a retry does not create a duplicate.
 Reconnect: client sends `last_seen_message_id`, server replays what was missed.
 Offline users: message goes to the offline inbox and a push notification is sent to their devices.
 
 Message flow:
 ```
-A --POST message--> Server --201 (sent)--> A
+A --message.send--> Server --message.ack (sent)--> A
 Server --message.new--> B (WebSocket, or push if offline)
 B --ack/receipt(delivered)--> Server --receipt.update--> A
 B --receipt(read)--> Server --receipt.update--> A
@@ -174,8 +177,8 @@ flowchart LR
 
     AG --> CS[Chat Service]
     WS -->|send message| CS
-    CS -->|persist first| DB[(Message DB: Cassandra/Scylla, shard by chat_id)]
-    CS -->|publish after persist| K[[Kafka, partition by chat_id]]
+    CS -->|persist message + outbox event| DB[(Message DB: Cassandra/Scylla, shard by chat_id)]
+    DB -->|outbox relay| K[[Kafka, partition by chat_id]]
     CS --> MD[(Meta DB: Postgres - users, chats, members)]
 
     K --> DW[Delivery Workers]
@@ -214,9 +217,9 @@ sequenceDiagram
     participant B as Client B
     A->>WS1: send (client_msg_id)
     WS1->>CS: send
-    CS->>DB: persist
+    CS->>DB: persist message + outbox event (one atomic batch)
     CS-->>A: ack (sent)
-    CS->>K: publish
+    DB->>K: relay publishes, retries until Kafka acks
     K->>DW: consume
     DW->>SS: where is B?
     SS-->>DW: Gateway 2
@@ -233,6 +236,7 @@ Flow 3, group message: persist once (not per member). The worker reads the membe
 
 Key decisions:
 - Persist, then ack, then deliver. This gives "no message loss".
+- Outbox: the event is saved together with the message, and a background relay sends it to Kafka. If Chat Service dies after saving, B still gets the message. The relay may send it twice, so clients drop repeats by `message_id`.
 - Dedup by `client_msg_id` makes at-least-once delivery safe.
 - Per-chat ordering comes from partitioning Kafka and the DB by `chat_id` (one partition = one order).
 - Gateways hold no business logic, so they can be restarted; clients reconnect and replay.

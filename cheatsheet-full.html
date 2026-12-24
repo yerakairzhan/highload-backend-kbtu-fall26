@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>System Design Cheat Sheet</title>
+<style>
+  @page { size: A4; margin: 10mm; }
+  * { box-sizing: border-box; }
+  body { font: 9.2pt/1.3 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: #111; margin: 0; }
+  .page { page-break-after: always; break-after: page; padding: 0; }
+  .page:last-child { page-break-after: auto; break-after: auto; }
+  h1 { font-size: 15pt; margin: 0 0 2mm; border-bottom: 2px solid #111; padding-bottom: 1mm; }
+  h2 { font-size: 10pt; margin: 2.5mm 0 1mm; background: #eee; padding: 0.6mm 1.5mm; }
+  p, ul, ol { margin: 0 0 1mm; }
+  ul, ol { padding-left: 4.5mm; }
+  li { margin: 0; }
+  code, pre { font-family: Menlo, Consolas, monospace; font-size: 7.8pt; }
+  pre { background: #f6f6f6; border: 1px solid #ccc; padding: 1.5mm; margin: 1mm 0; white-space: pre; }
+  table { border-collapse: collapse; width: 100%; margin: 1mm 0; }
+  th, td { border: 1px solid #999; padding: 0.6mm 1.5mm; vertical-align: top; text-align: left; font-size: 8.4pt; }
+  th { background: #ddd; }
+  .cols { display: flex; gap: 4mm; }
+  .cols > div { flex: 1; min-width: 0; }
+  .tag { font-size: 8pt; color: #444; margin-bottom: 1mm; }
+  .box { border: 1px solid #111; padding: 1.2mm 2mm; margin: 1mm 0; }
+</style>
+</head>
+<body>
+
+<!-- ============ PAGE 0: FRAMEWORK ============ -->
+<div class="page">
+<h1>0. Framework, numbers, building blocks</h1>
+<div class="cols">
+<div>
+<h2>7 steps (minutes of 60)</h2>
+<ol>
+  <li><b>Core operation</b> in one sentence (the most frequent one) (3)</li>
+  <li><b>Requirements</b>: 4-6 FR + explicit out of scope; NFR: availability, p99, durability, consistency (7)</li>
+  <li><b>Estimates</b>: DAU, req/user, avg RPS, peak (x3), read:write, storage/year, connections. Units on every number. <b>Re-check zeros.</b> (8)</li>
+  <li><b>Entities</b> + the main query (access pattern) (8)</li>
+  <li><b>API</b>: one endpoint/event per FR, cursor pagination, idempotency key, error codes (8)</li>
+  <li><b>High-level design</b>: simple first, add a box only for a named problem; draw write path and read path (15)</li>
+  <li><b>Deep dive + failures</b>: the 1-2 hardest parts; what if node dies / request repeats / 10x load (11)</li>
+</ol>
+<h2>Every decision: "X because Y, cost Z"</h2>
+
+<h2>Formulas</h2>
+<ul>
+  <li>avg RPS = DAU x req/day / 86 400</li>
+  <li>peak = avg x 2-3</li>
+  <li>1M req/day = ~12 RPS; 1B/day = ~12k RPS</li>
+  <li>storage = items/day x size x 365 x years (x replicas x 1.5 for indexes)</li>
+  <li>connections = DAU x % online at peak</li>
+  <li>code length: 62^5 = 916M, 62^6 = 57B, 62^7 = 3.5T</li>
+  <li>fan-out cost = writes/s x followers</li>
+  <li>sockets/server ~100k; DB node ~10k simple QPS; Redis ~100k ops/s</li>
+</ul>
+
+<h2>Availability</h2>
+<table>
+<tr><th>%</th><th>Downtime / year</th></tr>
+<tr><td>99.9</td><td>8.8 h</td></tr>
+<tr><td>99.99</td><td>52 min</td></tr>
+<tr><td>99.999</td><td>5 min</td></tr>
+</table>
+</div>
+<div>
+<h2>Latency (order of magnitude)</h2>
+<table>
+<tr><td>Memory read</td><td>100 ns</td></tr>
+<tr><td>SSD read</td><td>100 us</td></tr>
+<tr><td>Same-DC round trip</td><td>0.5 ms</td></tr>
+<tr><td>Cross-continent</td><td>150 ms</td></tr>
+</table>
+<h2>Sizes</h2>
+<p>int 4 B, uuid 16 B, short text 100-300 B, compressed photo 0.2-3 MB, 1 min video 10-50 MB.</p>
+
+<h2>Building blocks: when to use</h2>
+<table>
+<tr><th>Need</th><th>Tool</th></tr>
+<tr><td>Relational, transactions</td><td>Postgres/MySQL (hard to shard)</td></tr>
+<tr><td>Huge writes, key lookup</td><td>Cassandra / Dynamo / Scylla</td></tr>
+<tr><td>Cache, sessions, presence, counters, geo</td><td>Redis</td></tr>
+<tr><td>Decouple, buffer, fan-out, order</td><td>Kafka (order only in a partition)</td></tr>
+<tr><td>Files, media</td><td>Object storage + CDN</td></tr>
+<tr><td>Search</td><td>Elasticsearch (not source of truth)</td></tr>
+<tr><td>Real-time to client</td><td>WebSocket / SSE</td></tr>
+<tr><td>Entry, auth, rate limit</td><td>LB / API gateway</td></tr>
+</table>
+
+<h2>Universal rules</h2>
+<ul>
+  <li>Shard key = the main query's key</li>
+  <li>Persist, then ack, then deliver</li>
+  <li>Retries happen: client-generated id, idempotent writes</li>
+  <li>Async anything the user does not wait for</li>
+  <li>Files never pass through app servers (presigned URL)</li>
+  <li>Cursor pagination, never offset</li>
+  <li>Move work from the frequent operation to the rare one</li>
+  <li>Cache TTL never longer than data validity</li>
+  <li>Hot key / celebrity needs its own path</li>
+</ul>
+
+<h2>Self-check</h2>
+<p>[ ] out of scope &nbsp; [ ] units and zeros &nbsp; [ ] read vs write RPS &nbsp; [ ] every box has a reason &nbsp; [ ] write path and read path &nbsp; [ ] offline / failure case &nbsp; [ ] trade-offs said aloud</p>
+</div>
+</div>
+</div>
+
+<!-- ============ PAGE 1: CHAT ============ -->
+<div class="page">
+<h1>1. Chat (WhatsApp)  <span class="tag">pattern: real-time delivery, ordering, receipts</span></h1>
+<div class="cols">
+<div>
+<h2>Requirements</h2>
+<p><b>Core op:</b> deliver a message to a chat's members.</p>
+<ul><li>FR: send/receive 1:1 + group, history, receipts (sent/delivered/read), presence, media, push</li>
+<li>Out: calls, stories, backups, device linking</li>
+<li>NFR: 99.99%; p99 &lt; 200 ms online; no loss after ack; at-least-once + dedup; ordered within a chat; E2EE (server sees ciphertext)</li></ul>
+<h2>Numbers (2B DAU)</h2>
+<ul><li>200 req/day -> 4.6M RPS, peak 14M</li>
+<li>40 msg/day x 100 B = 4 KB/user/day (text ~8 TB/day)</li>
+<li>2 media/day x 200 KB -> ~0.8 PB/day (media is ~99%)</li>
+<li>400M open sockets (20% online) / 100k = ~4000 gateways</li></ul>
+<h2>Entities</h2>
+<pre>User(id, phone, name)
+Device(id, user_id, push_token, public_key)
+Chat(id, type[direct|group], title)
+ChatMember(chat_id, user_id, role, last_read_msg_id)
+Message(id snowflake, chat_id, sender_id, type,
+        ciphertext, media_id?, client_msg_id, created_at)
+MessageReceipt(message_id, user_id, status)  -- per recipient
+Media(id, owner_id, size, blob_url)
+Presence: Redis user_id -> online (TTL)</pre>
+<p><b>Main query:</b> messages by chat_id, newest first -> shard by chat_id.</p>
+<h2>API</h2>
+<pre>POST /v1/chats/{id}/messages {client_msg_id,type,ciphertext,media_id?}
+GET  /v1/chats/{id}/messages?before=&amp;limit=50
+GET  /v1/chats?cursor=
+POST /v1/chats/{id}/receipts {up_to_message_id,status}
+POST /v1/media {type,size} -> upload_url
+WS   message.new | receipt.update | presence.update
+     ack | typing | presence | reconnect(last_seen_id)</pre>
+</div>
+<div>
+<h2>Design</h2>
+<pre>Client &lt;-WS-&gt; Gateways(~4000) --&gt; Chat Service
+                                   |  1 persist
+                                   v
+                       Message DB (Cassandra, shard chat_id)
+                                   | 2 publish
+                                   v
+                       Kafka (partition chat_id)
+                                   v
+                       Delivery workers --&gt; Session store
+                                   |        (Redis user-&gt;gateway)
+                      online: route to gateway -&gt; client
+                      offline: inbox + Push (APNs/FCM)
+Media: client -&gt; Object storage (presigned), CDN to read
+Meta (users/chats/members): Postgres</pre>
+<table>
+<tr><th>Box</th><th>Solves</th></tr>
+<tr><td>WS gateways</td><td>400M sockets</td></tr>
+<tr><td>Session store</td><td>find B's gateway in O(1)</td></tr>
+<tr><td>Wide-column DB</td><td>1M+ writes/s, history by chat_id</td></tr>
+<tr><td>Kafka + workers</td><td>group fan-out off the sender path, order per chat</td></tr>
+<tr><td>Inbox + push</td><td>offline delivery</td></tr>
+<tr><td>Object store + CDN</td><td>0.8 PB/day media</td></tr>
+</table>
+<h2>Deep dive</h2>
+<ul><li>Persist before ack; dedup by client_msg_id</li>
+<li>Group: save once, workers batch by gateway</li>
+<li>Reconnect: client sends last_seen_id, server replays inbox</li></ul>
+<h2>Failures</h2>
+<ul><li>Worker dies after consume: redelivery + dedup</li>
+<li>Gateway dies: reconnect storm -> jittered backoff</li>
+<li>Huge group / hot chat: hot partition</li></ul>
+<h2>Interview Qs</h2>
+<ul><li>How do you find B's server? Offline? Ordering? E2EE limits?</li></ul>
+</div>
+</div>
+</div>
+
+<!-- ============ PAGE 2: FEED ============ -->
+<div class="page">
+<h1>2. News feed (Instagram / Twitter)  <span class="tag">pattern: fan-out, hot keys</span></h1>
+<div class="cols">
+<div>
+<h2>Requirements</h2>
+<p><b>Core op:</b> open the feed (read) - ~140x more frequent than posting.</p>
+<ul><li>FR: create post (photo+text), see feed of followings, newest first</li>
+<li>Out: follow API, likes, comments, stories, ranking</li>
+<li>NFR: 99.99%; feed p99 &lt; 1 s; durable posts; eventual consistency (seconds)</li></ul>
+<h2>Numbers (1B DAU)</h2>
+<ul><li>20 req/day -> 231k RPS, peak 693k</li>
+<li>50 posts/user/year -> 137M posts/day -> 1.6k write RPS</li>
+<li>Photos 2 MB -> 100 PB/year</li>
+<li>Pull: 231k x 100 followings = 23M lookups/s (~2300 nodes)</li>
+<li>Push: 1.6k x 100 followers = 160k inserts/s (145x cheaper)</li>
+<li>Celebrity 100M followers: 1M x a normal post</li>
+<li>Feed store: 500 entries x 24 B x 1B = 12 TB</li></ul>
+<h2>Entities</h2>
+<pre>User(id, username)
+Post(id snowflake, user_id, description, image_url, created_at)
+Follow(follower_id, followee_id)  idx followee_id
+Feed(user_id PK, post_id, created_at sort desc)  capped ~500</pre>
+<p><b>Main query:</b> posts of my followings, newest first, paginated.</p>
+<h2>API</h2>
+<pre>POST /v1/media -> {media_id, upload_url}
+POST /v1/posts {media_id, description} -> 201 post_id
+GET  /v1/feed?cursor=&amp;limit=20 -> {posts[], next_cursor}</pre>
+</div>
+<div>
+<h2>Design (hybrid fan-out)</h2>
+<pre>Client --&gt; LB --&gt; Post Service --&gt; Posts DB
+  |                    |
+  |                    v
+  |                 Kafka --&gt; Fan-out workers
+  |                              |  (followers from Follow graph)
+  |                              v
+  |                         Feed store (Redis zset / Cassandra, key user_id)
+  |
+  +--&gt; Feed Service: 1) top 20 from Feed store
+  |                  2) + latest posts of followed celebrities (pull)
+  |                  3) merge by time, hydrate via Post cache
+  +--&gt; photos: presigned upload to Object store, read via CDN</pre>
+<table>
+<tr><th>Box</th><th>Solves</th></tr>
+<tr><td>Feed store per user</td><td>read = 1 lookup, not 100</td></tr>
+<tr><td>Kafka + workers</td><td>160k inserts/s off the author's request</td></tr>
+<tr><td>Post cache</td><td>230k reads/s on popular posts</td></tr>
+<tr><td>Object store + CDN</td><td>100 PB photos</td></tr>
+<tr><td>Follow graph (Postgres)</td><td>relational, read-mostly</td></tr>
+</table>
+<h2>Deep dive</h2>
+<ul><li><b>Push</b> for normal authors, <b>pull</b> for celebrities (&gt; ~10k followers): work moves to the rare operation, except stars</li>
+<li>Skip push to inactive users; rebuild on open</li>
+<li>Idempotent insert (user_id, post_id)</li>
+<li>Deletes/unfollow filtered at read, cleaned later</li></ul>
+<h2>Failures</h2>
+<ul><li>Queue down: posts saved, feeds lag, catch-up after</li>
+<li>Feed store down: fallback to pull</li>
+<li>Viral post: cache + CDN</li></ul>
+<h2>Interview Qs</h2>
+<ul><li>Push vs pull? Celebrity? New follower sees old posts? Pagination while new posts arrive?</li></ul>
+</div>
+</div>
+</div>
+
+<!-- ============ PAGE 3: URL SHORTENER ============ -->
+<div class="page">
+<h1>3. URL shortener  <span class="tag">pattern: ID generation, key-value, read-heavy cache</span></h1>
+<div class="cols">
+<div>
+<h2>Requirements</h2>
+<p><b>Core op:</b> redirect short code to long URL (read).</p>
+<ul><li>FR: create short URL, redirect, TTL (default 7 d), custom alias (unique, 409)</li>
+<li>Out: auth, edit/delete, analytics, malware check</li>
+<li>NFR: 99.99%; redirect p99 &lt; 100 ms; created link never lost before TTL; read-your-write; expired/unknown = 404</li></ul>
+<h2>Numbers (1M DAU, 20 req, 100:1)</h2>
+<ul><li>231 RPS, peak 693; write 2.3 (peak ~7); read 229</li>
+<li>200k new links/day x 160 B = 32 MB/day = 12 GB/year = 60 GB / 5 y</li>
+<li>365M links in 5 y -> 62^5 = 916M is enough; use 6 chars (57B)</li>
+<li>One DB node is enough; cache/replicas = latency + availability</li></ul>
+<h2>Entities</h2>
+<pre>Link(code PK varchar(16), long_url, created_at,
+     expires_at idx)</pre>
+<p><b>Main query:</b> get by code (point lookup). Shard by hash(code). Key-value DB with native TTL.</p>
+<h2>API</h2>
+<pre>POST /v1/links {long_url, alias?, ttl_days?}
+  -> 201 {code, short_url, expires_at}   400/409/429
+GET  /{code} -> 302 Location: long_url   404</pre>
+<p><b>302, not 301:</b> a 301 is cached forever, TTL and control are lost.</p>
+</div>
+<div>
+<h2>Design</h2>
+<pre>Client --&gt; LB (rate limit) --&gt; App servers (stateless)
+                                |-- read --&gt; Redis cache --miss--&gt; KV DB
+                                |-- create --&gt; KV DB (insert if not exists)
+                                '-- number range (1000) --&gt; Counter
+                                                   (Redis/DB, replicated)</pre>
+<h2>Code generation (the deep dive)</h2>
+<table>
+<tr><th>Option</th><th>Verdict</th></tr>
+<tr><td>Random + check</td><td>collisions grow as DB fills; retries</td></tr>
+<tr><td>Hash of URL</td><td>collisions on prefix; same URL = same code</td></tr>
+<tr><td><b>Counter + base62</b></td><td>no collisions; ranges per server; obfuscate</td></tr>
+<tr><td>Pre-generated pool</td><td>extra service; lost batches are fine</td></tr>
+</table>
+<ul><li>Counter: each server takes 1000 numbers, hands out locally; crash loses the rest of a range (fine)</li>
+<li>Hide order: code = base62((n x K) mod 62^6), K odd, not a multiple of 31 (bijection)</li>
+<li>Alias 7-16 chars, generated codes exactly 6: never overlap</li>
+<li>Insert always conditional (safety net if the counter is lost)</li></ul>
+<h2>Cache</h2>
+<ul><li>cache-aside, TTL = min(remaining life, 1 h)</li>
+<li>negative cache unknown codes ~1 min (scanners)</li></ul>
+<h2>Failures</h2>
+<ul><li>Counter down: ranges last a while, reads unaffected</li>
+<li>Cache down: DB handles ~700 RPS</li>
+<li>Viral link: cache + local cache in app</li></ul>
+</div>
+</div>
+</div>
+
+<!-- ============ PAGE 4: VIDEO / MEDIA ============ -->
+<div class="page">
+<h1>4. Video / media platform (YouTube)  <span class="tag">pattern: upload, async processing, CDN</span></h1>
+<div class="cols">
+<div>
+<h2>Requirements</h2>
+<p><b>Core op:</b> watch a video smoothly anywhere.</p>
+<ul><li>FR: upload video, watch (stream), title/thumbnail, basic search by title</li>
+<li>Out: recommendations, comments, live, ads, monetization</li>
+<li>NFR: playback starts &lt; 2 s; 99.99% watch; uploads never lost; processing may take minutes (eventual)</li></ul>
+<h2>Numbers (assumptions: 500M DAU)</h2>
+<ul><li>Watch: 5 videos/user/day = 2.5B views/day -> 29k RPS (peak 90k)</li>
+<li>Upload: 1 in 1000 users uploads 1/day = 500k uploads/day = ~6 RPS</li>
+<li>Storage: 500k x 100 MB x ~3 renditions = 150 TB/day = 55 PB/year</li>
+<li>Bandwidth: 29k views/s x 3 MB/s x 1 = ~90 TB/s peak -> must be CDN</li>
+<li>Read:write ~5000:1</li></ul>
+<h2>Entities</h2>
+<pre>User(id, name)
+Video(id, owner_id, title, status[uploading|processing|ready|failed],
+      duration, created_at)
+Rendition(video_id, quality, manifest_url)
+Thumbnail(video_id, url)</pre>
+<p><b>Main queries:</b> video by id; videos by owner; title search (index).</p>
+<h2>API</h2>
+<pre>POST /v1/videos {title,size} -> {video_id, upload_url(s)}
+  (client uploads chunks to object store; resumable)
+POST /v1/videos/{id}/complete
+GET  /v1/videos/{id} -> {status, title, manifest_url}
+GET  /v1/search?q=&amp;cursor=</pre>
+</div>
+<div>
+<h2>Design</h2>
+<pre>Upload:  Client --chunks--&gt; Object store (raw)
+         API --event--&gt; Queue --&gt; Transcoding workers
+                          (split, encode 240p..1080p, thumbnails)
+                          --&gt; Object store (HLS/DASH chunks + manifest)
+                          --&gt; Metadata DB: status = ready
+Watch:   Client --&gt; API (metadata) -&gt; manifest_url
+         Client --&gt; CDN (chunks) --miss--&gt; Object store
+Search:  Elasticsearch indexed from metadata events</pre>
+<table>
+<tr><th>Box</th><th>Solves</th></tr>
+<tr><td>Presigned/chunked upload</td><td>big files skip app servers; resume</td></tr>
+<tr><td>Queue + transcoding workers</td><td>slow CPU work off the request; retry</td></tr>
+<tr><td>Chunks + manifest (ABR)</td><td>quality adapts to bandwidth</td></tr>
+<tr><td>CDN</td><td>90 TB/s cannot come from origin</td></tr>
+<tr><td>Object store</td><td>55 PB/year, cheap</td></tr>
+<tr><td>Metadata DB</td><td>small, queryable data</td></tr>
+</table>
+<h2>Deep dive</h2>
+<ul><li>Video status state machine; only "ready" is watchable</li>
+<li>Transcoding idempotent per (video, quality): safe retries</li>
+<li>CDN: popular content cached on edge; long tail from origin; cold storage for old videos</li>
+<li>View counter: aggregate async (Kafka), not a DB write per view</li></ul>
+<h2>Failures</h2>
+<ul><li>Worker dies: job re-queued; DLQ after N attempts</li>
+<li>Upload interrupted: resume by chunk</li>
+<li>Viral video: CDN absorbs it</li></ul>
+<h2>Interview Qs</h2>
+<ul><li>Why chunks? Why several qualities? Where does the bandwidth go? View count at scale?</li></ul>
+</div>
+</div>
+</div>
+
+<!-- ============ PAGE 5: NOTIFICATIONS ============ -->
+<div class="page">
+<h1>5. Notification system  <span class="tag">pattern: queues, retry, idempotency, rate limit</span></h1>
+<div class="cols">
+<div>
+<h2>Requirements</h2>
+<p><b>Core op:</b> deliver an event to a user on the right channel, exactly once in effect.</p>
+<ul><li>FR: send via push / email / SMS; user preferences (opt-out per channel/type); templates; priority (OTP &gt; marketing); delivery status</li>
+<li>Out: content creation, in-app inbox UI, A/B tests</li>
+<li>NFR: 99.99%; critical (OTP) p99 &lt; 5 s; no loss; at-least-once + idempotency; respect user limits</li></ul>
+<h2>Numbers (assumptions: 100M DAU)</h2>
+<ul><li>10 notifications/user/day = 1B/day -> 11.6k RPS (peak 35k)</li>
+<li>Marketing blast to 50M users: spread over time, must not starve OTPs</li>
+<li>Event ~1 KB; log 90 days: 1B x 1 KB x 90 = 90 TB</li></ul>
+<h2>Entities</h2>
+<pre>Notification(id, user_id, type, channel, template_id,
+             payload, status, idempotency_key, created_at)
+DeliveryAttempt(notif_id, attempt, provider, result, at)
+UserPreference(user_id, channel, type, enabled)
+DeviceToken(user_id, token, platform)
+Template(id, channel, body)</pre>
+<h2>API</h2>
+<pre>POST /v1/notifications
+  {user_id|segment, type, template_id, params,
+   priority, idempotency_key}  -> 202 {id}
+GET  /v1/notifications/{id}   -> status
+PUT  /v1/users/{id}/preferences</pre>
+</div>
+<div>
+<h2>Design</h2>
+<pre>Producers --&gt; API --&gt; validate + dedup (idempotency_key)
+                    --&gt; Kafka topics by priority/channel
+Workers: check prefs + rate limit per user
+         render template
+         call provider (APNs/FCM, email, SMS gateway)
+         success -&gt; status=sent;  fail -&gt; retry w/ backoff+jitter
+         after N tries -&gt; Dead-letter queue
+Providers' callbacks -&gt; status delivered/bounced
+Store: Notification log (Cassandra), prefs (Postgres/Redis cache)</pre>
+<table>
+<tr><th>Box</th><th>Solves</th></tr>
+<tr><td>202 + queue</td><td>producers never wait for slow providers</td></tr>
+<tr><td>Separate topics by priority</td><td>blast cannot delay OTPs</td></tr>
+<tr><td>Idempotency key</td><td>retries do not send twice</td></tr>
+<tr><td>Backoff + jitter + DLQ</td><td>provider outage, no retry storm</td></tr>
+<tr><td>Prefs check + rate limit</td><td>opt-out, no spam</td></tr>
+<tr><td>Per-channel workers</td><td>scale and fail independently</td></tr>
+</table>
+<h2>Deep dive</h2>
+<ul><li>Exactly-once effect = at-least-once + dedup key at the worker and provider</li>
+<li>Broadcast: batch by segment, throttle (token bucket per provider)</li>
+<li>Provider failover: secondary SMS/email provider</li>
+<li>Invalid tokens: remove on provider feedback</li></ul>
+<h2>Failures</h2>
+<ul><li>Provider down: retries, then fallback or DLQ + alert</li>
+<li>Worker crash after send, before status: duplicate risk -> idempotency at provider where possible</li>
+<li>Queue lag: autoscale workers; per-priority lag alerts</li></ul>
+<h2>Interview Qs</h2>
+<ul><li>Duplicates? Priorities? Provider outage? Retry storm? Quiet hours?</li></ul>
+</div>
+</div>
+</div>
+
+<!-- ============ PAGE 6: RIDE HAILING ============ -->
+<div class="page">
+<h1>6. Ride-hailing (Uber)  <span class="tag">pattern: geo index, high-rate location writes, matching</span></h1>
+<div class="cols">
+<div>
+<h2>Requirements</h2>
+<p><b>Core op:</b> match a rider with a nearby driver quickly.</p>
+<ul><li>FR: driver sends location; rider requests a ride; match nearest available driver; driver accepts/rejects; live trip tracking; trip status</li>
+<li>Out: pricing/surge details, payments, ratings, pooling</li>
+<li>NFR: match &lt; 5 s; location staleness &lt; 5-10 s; 99.99%; a driver is never assigned to two trips; trip state durable</li></ul>
+<h2>Numbers (assumptions)</h2>
+<ul><li>1M active drivers, location every 4 s -> 250k writes/s</li>
+<li>Latest location only: 1M x 50 B = 50 MB (fits in RAM)</li>
+<li>Rides: 20M/day -> 230 RPS requests (peak ~1k)</li>
+<li>Location history: 250k/s x 50 B = 12.5 MB/s ~ 1 TB/day -> Kafka + cold store</li></ul>
+<h2>Entities</h2>
+<pre>Driver(id, name, vehicle, status[offline|available|on_trip])
+Rider(id, name)
+Trip(id, rider_id, driver_id, pickup, dropoff,
+     status[requested|matched|accepted|started|completed|cancelled],
+     created_at)
+Location(driver_id, lat, lng, ts)  -- Redis geo, TTL
+LocationHistory(driver_id, ts, lat, lng) -- append-only</pre>
+<h2>API</h2>
+<pre>PUT  /v1/drivers/me/location {lat,lng}  (or WS stream)
+POST /v1/trips {pickup,dropoff} -> {trip_id}
+POST /v1/trips/{id}/accept | reject | start | complete
+GET  /v1/trips/{id}
+WS   driver.offer | trip.update | driver.location</pre>
+</div>
+<div>
+<h2>Design</h2>
+<pre>Driver app --loc/4s--&gt; Gateway --&gt; Location Service
+                                   |--&gt; Geo index (Redis GEO / H3 cell,
+                                   |      sharded by region)
+                                   '--&gt; Kafka --&gt; history store
+Rider --request--&gt; Trip Service --&gt; Matching Service
+        Matching: query drivers within radius in the cell + neighbors,
+                  rank by ETA, atomically claim (available -&gt; offered)
+                  offer to driver, timeout 10-15 s, next candidate
+Trip DB (Postgres, ACID) holds trip state; WS pushes updates to both apps</pre>
+<table>
+<tr><th>Box</th><th>Solves</th></tr>
+<tr><td>In-memory geo index</td><td>250k writes/s, radius query in ms</td></tr>
+<tr><td>Cells (geohash/H3/quadtree)</td><td>no scan of all drivers; shard by region</td></tr>
+<tr><td>Kafka for history</td><td>keep location data without loading the index</td></tr>
+<tr><td>Trip DB (SQL)</td><td>state machine needs transactions</td></tr>
+<tr><td>WebSocket</td><td>live position and offers</td></tr>
+</table>
+<h2>Deep dive</h2>
+<ul><li>Latest location overwrites; TTL drops offline drivers</li>
+<li><b>Double assignment:</b> atomic claim (Redis SETNX / compare-and-set on driver status) before offering</li>
+<li>Offer timeout: unanswered offer returns driver to the pool</li>
+<li>Boundary: search neighbor cells too</li>
+<li>Hot cities (stadium after a game): finer cells, more shards</li></ul>
+<h2>Failures</h2>
+<ul><li>Geo shard down: failover to replica; drivers re-publish within 4 s</li>
+<li>Driver app offline: TTL removes it; active trip continues</li>
+<li>Matching crash mid-offer: trip stays "requested", retried idempotently</li></ul>
+<h2>Interview Qs</h2>
+<ul><li>Why not a SQL table of locations? Two riders, one driver? How do you find "nearby" fast?</li></ul>
+</div>
+</div>
+</div>
+
+</body>
+</html>

@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>System Design Cheat Sheet 2 (1 sheet, 2 sides)</title>
+<style>
+  @page { size: A4; margin: 5mm; }
+  * { box-sizing: border-box; }
+  body { font: 7pt/1.17 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: #111; margin: 0; }
+  .sheet { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 2mm;
+           height: 287mm; page-break-after: always; break-after: page; }
+  .sheet:last-child { page-break-after: auto; break-after: auto; }
+  .cell { border: 1px solid #222; border-radius: 2mm; padding: 1.2mm 1.8mm; overflow: hidden; min-height: 0; }
+  h1 { font-size: 9pt; margin: 0 0 0.5mm; padding-bottom: 0.3mm; border-bottom: 1.3px solid #222; }
+  h1 small { font-weight: normal; font-size: 6.4pt; color: #444; }
+  p, ul { margin: 0 0 0.3mm; }
+  ul { padding-left: 2.8mm; }
+  pre { font-family: Menlo, Consolas, monospace; font-size: 5.8pt; line-height: 1.13; margin: 0.25mm 0; padding: 0.4mm 0.8mm;
+        background: #f6f6f6; border: 0.5px solid #bbb; white-space: pre-wrap; word-break: break-word; }
+  table { border-collapse: collapse; width: 100%; margin: 0.25mm 0; }
+  th, td { border: 0.5px solid #888; padding: 0 0.8mm; text-align: left; font-size: 6.4pt; vertical-align: top; }
+  th { background: #e2e2e2; }
+  .dg { width: 100%; margin: 0.3mm 0; }
+  .dg svg { width: 100%; height: auto; display: block; }
+</style>
+</head>
+<body>
+
+<!-- ================= SIDE 1 ================= -->
+<div class="sheet">
+
+<div class="cell">
+<h1>1. KEY-VALUE STORE (Dynamo-style) <small>partitioning · replication · quorum</small></h1>
+<p><b>FR:</b> put(key,value) · get(key) · delete · value ≤ 1 MB · optional TTL · add/remove nodes online · tunable consistency per request.</p>
+<p><b>NFR:</b> always writable (AP) 99.99% · p99 read &lt; 10 ms, write &lt; 20 ms · no loss (N=3 replicas over 3 AZs) · eventual consistency, quorum for stronger · linear scale · no single point of failure.</p>
+<p><b>Numbers (assumed):</b> 10B keys × 1 KB = 10 TB × 3 replicas = 30 TB · 100k RPS, peak 300k · node 2 TB / 10k QPS → ≥ 30 nodes, take 40 for headroom.</p>
+<div class="dg" data-d="kv"></div>
+<pre>Record(key, value, version/vector clock, ts, tombstone) · Node(id, addr, vnode tokens, status)
+PUT /kv/{key} {value, W?, context} → 200 {version}   GET /kv/{key}?R= → {value(s), context}   DELETE → tombstone</pre>
+<ul>
+<li><b>Consistent hashing + 256 vnodes/node:</b> key goes to the next 3 distinct nodes clockwise; a joining node takes ~1/N of keys, no full reshuffle.</li>
+<li><b>Quorum N=3:</b> W+R &gt; N (W=2,R=2) overlaps at least one fresh replica; W=1,R=1 is fastest but may read stale.</li>
+<li><b>Conflicts:</b> vector clocks (return siblings, client merges) or last-write-wins by timestamp (simple, may lose a write).</li>
+<li><b>Repair:</b> read repair on get, Merkle-tree anti-entropy in background, <b>hinted handoff</b> keeps writes for a down replica and replays them. Failure detection by gossip.</li>
+<li><b>Storage engine = LSM:</b> WAL → memtable → SSTables, bloom filters, compaction; deletes are tombstones.</li>
+<li><b>Failures:</b> node down → others serve, hints replayed · partition → both sides writable, reconcile later · hot key → more replicas / cache.</li>
+</ul>
+</div>
+
+<div class="cell">
+<h1>2. RATE LIMITER <small>distributed counters · algorithms · fail-open</small></h1>
+<p><b>FR:</b> limit by user / API key / IP / endpoint · rules like 100 req/min per user, 10 req/s per IP · tiers (free, paid) · burst allowance · return <b>429</b> + Retry-After, X-RateLimit-Remaining · hot-reload rules · allow/deny lists.</p>
+<p><b>NFR:</b> added latency &lt; 2 ms p99 · works across many gateways (shared state) · limiter outage must not take the API down (<b>fail open</b>) · accuracy within ~1-5% · small memory · 1M RPS.</p>
+<p><b>Numbers:</b> 100M users, peak 1M RPS · 10M active keys × 40 B = 400 MB (fits Redis) · 1M ops/s → ~10 Redis shards by hash(user_id) (100k ops/s each).</p>
+<div class="dg" data-d="rate"></div>
+<pre>Rule(id, scope[user|ip|key|endpoint], limit, window, algorithm, burst, tier)
+Redis: key rl:{scope}:{id} → TokenBucket(tokens, last_refill_ts)  TTL = idle time
+internal allow(key, rule) → {allowed, remaining, reset_ms} · admin PUT /rules/{id} · reply 429 Retry-After</pre>
+<table>
+<tr><th>Algorithm</th><th>Pros / cons</th></tr>
+<tr><td>Fixed window</td><td>simplest; up to 2× burst at window edge</td></tr>
+<tr><td>Sliding log</td><td>exact; stores every timestamp (memory)</td></tr>
+<tr><td>Sliding window counter</td><td>weighted two windows; cheap, approximate</td></tr>
+<tr><td><b>Token bucket</b> (chosen)</td><td>allows bursts, smooth rate; 2 values per key</td></tr>
+</table>
+<ul>
+<li><b>Atomic check:</b> Lua script in Redis (read, refill, decrement); otherwise concurrent requests race and over-admit.</li>
+<li>Fewer Redis calls: gateway keeps a local slice of tokens and syncs every ~100 ms (slight over-limit accepted). Use Redis time, not client clocks.</li>
+<li><b>Failures:</b> Redis down → fail open + alert (or local limiter) · abusive IP → cache the deny locally · multi-region → per-region limits.</li>
+</ul>
+</div>
+
+<div class="cell">
+<h1>3. PAYMENT SYSTEM <small>exactly-once effect · ledger · reconciliation</small></h1>
+<p><b>FR:</b> create payment (payer → merchant) · authorize / capture · refund (partial) · merchant payouts · payment status · signed webhooks to merchants · daily reconciliation with PSP/bank · basic multi-currency.</p>
+<p><b>NFR:</b> ACID + durability for money · <b>exactly-once effect</b> (idempotency) · 99.99% for create · p99 &lt; 2 s (PSP-bound) · immutable audit trail · PCI-DSS: never store card data, use tokens · balance never negative.</p>
+<p><b>Numbers:</b> 10M payments/day = 115 TPS, peak 1k TPS (one Postgres cluster is enough) · 3 ledger rows each = 30M rows/day × 100 B = 3 GB/day ≈ 1.1 TB/yr (partition by month).</p>
+<div class="dg" data-d="pay"></div>
+<pre>PaymentOrder(id, merchant, payer, amount, currency, status, idempotency_key UNIQUE(merchant,key), psp_ref)
+LedgerEntry(id, tx_id, account_id, ±amount, currency, ts) append-only · Account · Refund(payment_id, amount) · OutboxEvent
+status: created → pending → authorized → captured → settled | failed | refunded
+POST /v1/payments {amount,currency,method_token,merchant}  Idempotency-Key  → 201 {id,status}
+GET /payments/{id} · POST /payments/{id}/refunds · webhook payment.succeeded (signed, retried)</pre>
+<ul>
+<li><b>Idempotency:</b> unique (merchant,key) row inserted in the same DB tx before calling the PSP; a retry returns the stored result.</li>
+<li><b>Double-entry ledger:</b> every transaction debits and credits to sum 0; append-only; balances derived or cached.</li>
+<li>Never hold a DB tx during the PSP call: save PENDING → call PSP with its idempotency key → update. Timeout = outcome unknown: stay PENDING, poll PSP / wait webhook, daily reconciliation fixes the rest.</li>
+<li><b>Outbox:</b> event written in the same tx, relay publishes to Kafka (webhooks, notifications). <b>Saga</b> for multi-step flows with compensations (refund).</li>
+<li><b>Failures:</b> duplicate webhook → dedup by event id · crash mid-flow → resume from status · PSP down → queue/retry or second PSP.</li>
+</ul>
+</div>
+
+<div class="cell">
+<h1>4. TICKET BOOKING (Ticketmaster) <small>no double-booking · holds · flash crowd</small></h1>
+<p><b>FR:</b> browse events · seat map with availability · <b>hold seats 5-10 min</b> · pay and confirm · auto-release on timeout · my tickets · virtual waiting room for hot events · cancel/refund.</p>
+<p><b>NFR:</b> <b>a seat is sold at most once</b> (strong consistency for seat state) · browse can be eventually consistent, p99 &lt; 300 ms · 99.99% · survive flash crowd (1M users for 50k seats) · fair admission · hold expiry accurate to seconds.</p>
+<p><b>Numbers:</b> 50k seats · 1M users queued · browse 100k RPS (cache) · booking attempts ~1M in minutes ≈ 5k writes/s · seat rows tiny, DB is not the limit, contention is.</p>
+<div class="dg" data-d="book"></div>
+<pre>Event(id, venue, starts_at) · Seat(id, event_id, section, row, no, price)
+SeatStatus(seat_id, status[available|held|sold], held_by, hold_expires_at, version)
+Booking(id, user, event, status[pending|confirmed|expired|cancelled], total, expires_at) · BookingSeat
+GET /events/{id}/seats (cached) · POST /events/{id}/holds {seat_ids} → 201 {hold_id,expires_at} | 409
+POST /bookings {hold_id, payment_token} Idempotency-Key → 201 · DELETE /holds/{id}</pre>
+<ul>
+<li><b>Atomic claim:</b> <code>UPDATE seat_status SET status='held', held_by=?, hold_expires_at=now()+5m WHERE seat_id=? AND (status='available' OR hold_expires_at&lt;now())</code>: 1 row = won, 0 = 409. (Or SELECT … FOR UPDATE / version check.)</li>
+<li>Redis <code>SET seat:{id} user NX EX 300</code> is a fast gate; the DB is the source of truth; expiry worker releases stale holds.</li>
+<li>Seat map from cache (may be stale); booking always re-checks the DB. Shard by event so one hot event cannot hurt others.</li>
+<li><b>Waiting room:</b> admit N users/min with signed tokens, show queue position over WebSocket.</li>
+<li>Payment success + hold still valid → mark sold in one tx; failure → release. <b>Failures:</b> user vanishes → hold expires · pays after expiry → refund · Redis lost → DB decides.</li>
+</ul>
+</div>
+
+</div>
+
+<!-- ================= SIDE 2 ================= -->
+<div class="sheet">
+
+<div class="cell">
+<h1>5. SEARCH AUTOCOMPLETE <small>trie · top-K · offline aggregation</small></h1>
+<p><b>FR:</b> top 5-10 completions for a prefix as the user types · ranked by popularity · trending queries appear within minutes/hours · per language · blocklist (offensive) · optional personalization. <b>Out:</b> spell correction, full search.</p>
+<p><b>NFR:</b> p99 &lt; 100 ms (typing is fast) · 99.99% · freshness: minutes to hours is fine (eventual) · very high read QPS · index fits in RAM.</p>
+<p><b>Numbers:</b> 500M DAU × 10 searches × ~4 prefix calls (debounced) = 20B/day = 230k RPS, peak 700k · 100M distinct queries × 30 B = 3 GB; trie + top-K ≈ 10-30 GB → RAM of a few nodes, replicated.</p>
+<div class="dg" data-d="auto"></div>
+<pre>QueryLog(query, ts, lang) · QueryStats(query, score = decayed count) · Prefix(prefix → top-K[(query,score)]) · Blocklist
+GET /v1/suggest?q=app&amp;limit=5&amp;lang=en → {suggestions:["apple","app store",…]}  (Cache-Control short TTL)</pre>
+<ul>
+<li><b>Top-K stored at every trie node:</b> lookup = walk the prefix, return the list, O(length), no subtree scan.</li>
+<li><b>Offline build:</b> logs → Kafka → Spark/Flink counts (weekly with decay, sample ~1%) → build trie → snapshot to object store → nodes load and <b>swap atomically</b>; keep previous version for rollback.</li>
+<li>Trending: small streaming job over short windows merged into the top-K lists.</li>
+<li>Client: debounce 100-150 ms, cache results, min 1-2 chars; popular prefixes cached at CDN/browser.</li>
+<li>Shard by first 1-2 letters (beware skew on "s") or by hash(prefix); replicas serve reads.</li>
+<li><b>Failures:</b> stale data is acceptable · node down → replica · bad build → roll back to last snapshot.</li>
+</ul>
+</div>
+
+<div class="cell">
+<h1>6. WEB CRAWLER <small>frontier · dedup · politeness</small></h1>
+<p><b>FR:</b> crawl from seed URLs · fetch HTML, extract links · store content · dedup URLs and content · respect robots.txt and per-host delay · recrawl by freshness priority · extensible (images, PDFs) · avoid spider traps.</p>
+<p><b>NFR:</b> 1B pages/month · politeness ≤ 1 req/s per host · robust to bad HTML, timeouts, huge pages · freshness (news hourly, rest monthly) · fault tolerant, resumable · storage efficient.</p>
+<p><b>Numbers:</b> 1B/month = 385 pages/s (peak ~1k) · 100 KB × 1B = 100 TB/month (≈ 400 TB/yr compressed) · 5B URLs × 100 B = 500 GB URL store · Bloom filter 5B × 10 bits ≈ 6 GB.</p>
+<div class="dg" data-d="crawl"></div>
+<pre>URL(url_hash PK, url, host, depth, priority, last_crawled, next_crawl, status) · Page(url_hash, content_hash, s3_path, fetched_at, http_status)
+Host(host, robots_rules, crawl_delay, last_fetch_ts) · seeds: POST /seeds {urls[]} · GET /stats</pre>
+<ul>
+<li><b>Frontier = two layers:</b> front queues by priority (freshness, importance), back queues one per host; a worker takes a host whose next-allowed time passed → politeness.</li>
+<li><b>One host = one crawler:</b> consistent hash of host assigns ownership, so delay logic stays local.</li>
+<li><b>URL dedup:</b> normalize URL, check Bloom filter then URL store. <b>Content dedup:</b> content hash / SimHash for near-duplicates.</li>
+<li>robots.txt and DNS cached (24 h). Async I/O, timeouts, retry with backoff, max page size.</li>
+<li><b>Traps:</b> max depth, max URLs per host, URL length cap, pattern detection. Recrawl interval from observed change rate.</li>
+<li><b>Failures:</b> worker dies → URL lease expires, re-queued · slow host → timeout and skip · storage error → retry.</li>
+</ul>
+</div>
+
+<div class="cell">
+<h1>7. AD-CLICK / EVENT AGGREGATION <small>stream processing · exactly-once · OLAP</small></h1>
+<p><b>FR:</b> ingest click events · counts per ad per minute (roll up to hour/day) · query clicks for an ad over a time range · top-N ads last hour · filter by country/device · dedup and fraud filter · replay/backfill · export raw events to warehouse.</p>
+<p><b>NFR:</b> 100k+ events/s (peak 350k) · dashboard freshness &lt; 1-2 min · no loss, no double count (exactly-once effect) · query p99 &lt; 500 ms · raw log durable · scalable, fault tolerant.</p>
+<p><b>Numbers:</b> 10B events/day = 115k/s, peak 350k/s · 100 B each = 1 TB/day raw = 365 TB/yr (S3) · minute aggregates: 1M ads × 1440 = 1.4B rows/day × 50 B = 70 GB/day (keep 30 d, then hourly).</p>
+<div class="dg" data-d="ads"></div>
+<pre>ClickEvent(event_id UUID, ad_id, user_id, ts, country, device, ip)
+AggMinute(ad_id, minute_ts, country, device, clicks) PK(ad_id, minute_ts, dims) · rollups hourly/daily
+POST /v1/events/click [batch] → 202 · GET /v1/ads/{id}/clicks?from=&amp;to=&amp;granularity=minute&amp;country= · GET /v1/top-ads?window=1h&amp;n=100</pre>
+<ul>
+<li><b>Streaming for speed + batch for truth</b> (lambda): Flink aggregates 1-min tumbling windows by <b>event time</b> with a watermark (late up to ~60 s); Spark recomputes from raw S3 and fixes late data.</li>
+<li><b>Exactly-once effect:</b> dedup by event_id in state (TTL ~1 h) and idempotent upsert keyed (ad_id, window).</li>
+<li><b>Hot ad:</b> partition by (ad_id, salt), then a second stage merges partial counts.</li>
+<li>Store in columnar OLAP (ClickHouse/Druid): fast range scans over pre-aggregated rows. Top-N: per-partition heap, merged.</li>
+<li><b>Failures:</b> processor crash → restore checkpoint + Kafka offsets · lag → autoscale consumers · duplicates → event_id · skew → salting.</li>
+</ul>
+</div>
+
+<div class="cell">
+<h1>8. FILE SYNC (Dropbox / Drive) <small>chunking · dedup · delta sync</small></h1>
+<p><b>FR:</b> upload/download · auto-sync across devices · share files/folders (view/edit) · version history and restore · offline edits, sync on reconnect · conflict handling · change notifications · resumable large files · rename/move.</p>
+<p><b>NFR:</b> data durability 11 nines · other devices see a change within seconds · bandwidth-efficient (only changed chunks) · strongly consistent metadata per user · 99.99% · exabyte-scale storage · TLS + encryption at rest.</p>
+<p><b>Numbers:</b> 500M users × 2 GB = 1 EB · 4 MB chunks → 250B chunks × 100 B = 25 TB chunk metadata · 100M DAU × 2 changes = 200M/day = 2.3k commits/s.</p>
+<div class="dg" data-d="sync"></div>
+<pre>Node(id, owner, parent_id, name, type, version, latest_revision, deleted) · Revision(node_id, version, chunk_hashes[], size, device, ts)
+Chunk(hash PK, size, path, refcount) · Share(node, user, permission) · ChangeLog(user, seq, node, op) · Device(id, user, cursor)
+POST /files/{id}/upload-session {chunk_hashes[]} → {missing[], upload_urls[]} · PUT chunks (presigned)
+POST /files/{id}/commit {base_version, chunk_hashes[]} → 200 | 409 · GET /delta?cursor= → {changes[], next_cursor}</pre>
+<ul>
+<li><b>Split metadata and blocks:</b> metadata DB small and strongly consistent (shard by user/namespace); chunks immutable in object store, addressed by hash.</li>
+<li><b>Chunk + hash (4 MB, SHA-256):</b> server says which chunks are missing → upload only those; identical chunks dedup across files and users; edit = few chunks.</li>
+<li><b>Sync:</b> each commit appends to the user's ChangeLog; device pulls delta from its cursor; notification service (long poll/WS) only says "pull now".</li>
+<li><b>Conflicts:</b> commit carries base_version; if the server moved on → 409 and a "conflicted copy" is created. Restore = point to an old chunk list; GC chunks with refcount 0 after retention.</li>
+<li><b>Failures:</b> upload cut → resume missing chunks · crash before commit → orphan chunks GC'd · offline device → queue, pull delta, merge · shard down → replica.</li>
+</ul>
+</div>
+
+</div>
+
+<script>
+/* ---------- hand-drawn (Excalidraw-like) diagram renderer ---------- */
+(function () {
+  var NS = 'http://www.w3.org/2000/svg';
+  var FILL = { y: '#fff3bf', b: '#d0ebff', g: '#d3f9d8', o: '#ffd8a8', p: '#e5dbff', c: '#c5f6fa', r: '#ffe3e3', w: '#ffffff' };
+  var INK = '#1e1e1e';
+  function rng(seed) { var a = seed; return function () { a |= 0; a = a + 0x6D2B79F5 | 0; var t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  function el(name, attrs, parent) { var e = document.createElementNS(NS, name); for (var k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; }
+
+  function draw(host) {
+    var d = DIAGRAMS[host.getAttribute('data-d')];
+    var r = rng(d.seed || 7);
+    function w(a) { return (r() - 0.5) * 2 * a; }
+    var svg = el('svg', { viewBox: '0 0 ' + d.W + ' ' + d.H, xmlns: NS }, host);
+    function stroke(dstr, width) { el('path', { d: dstr, fill: 'none', stroke: INK, 'stroke-width': width || 1.1, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, svg); }
+    function rline(x1, y1, x2, y2, j, width) {
+      for (var i = 0; i < 2; i++) {
+        var mx = (x1 + x2) / 2 + w(j * 1.4), my = (y1 + y2) / 2 + w(j * 1.4);
+        stroke('M' + (x1 + w(j)) + ' ' + (y1 + w(j)) + ' Q' + mx + ' ' + my + ' ' + (x2 + w(j)) + ' ' + (y2 + w(j)), width);
+      }
+    }
+    function rrect(x, y, ww, hh, fill) {
+      el('rect', { x: x, y: y, width: ww, height: hh, rx: 3, fill: fill, stroke: 'none' }, svg);
+      var o = 2;
+      rline(x - o, y, x + ww + o, y, 0.9); rline(x + ww, y - o, x + ww, y + hh + o, 0.9);
+      rline(x + ww + o, y + hh, x - o, y + hh, 0.9); rline(x, y + hh + o, x, y - o, 0.9);
+    }
+    function rellipse(cx, cy, rx, ry, fill, part) {
+      if (fill) el('ellipse', { cx: cx, cy: cy, rx: rx, ry: ry, fill: fill, stroke: 'none' }, svg);
+      for (var pass = 0; pass < 2; pass++) {
+        var a0 = part === 'bottom' ? 0 : -0.2 + pass * 0.4, a1 = part === 'bottom' ? Math.PI : Math.PI * 2 + 0.25 + pass * 0.3;
+        var pts = [], steps = 28;
+        for (var i = 0; i <= steps; i++) {
+          var a = a0 + (a1 - a0) * i / steps;
+          pts.push((cx + Math.cos(a) * (rx + w(0.9))).toFixed(1) + ' ' + (cy + Math.sin(a) * (ry + w(0.9))).toFixed(1));
+        }
+        stroke('M' + pts.join(' L'));
+      }
+    }
+    function text(x, y, lines, size, anchor) {
+      var t = el('text', { x: x, y: y, 'text-anchor': anchor || 'middle', 'font-size': size, fill: INK,
+        'font-family': '"Segoe Print","Bradley Hand","Marker Felt","Chalkboard SE","Comic Sans MS",cursive' }, svg);
+      lines.forEach(function (ln, i) { var ts = el('tspan', { x: x, dy: i === 0 ? 0 : size * 1.08 }, t); ts.textContent = ln; });
+    }
+    var N = {};
+    d.nodes.forEach(function (n) {
+      var id = n[0], type = n[1], x = n[2], y = n[3], ww = n[4], hh = n[5], label = n[6], col = FILL[n[7] || 'w'];
+      N[id] = { type: type, x: x, y: y, w: ww, h: hh, cx: x + ww / 2, cy: y + hh / 2 };
+      if (type === 'circle') rellipse(x + ww / 2, y + hh / 2, ww / 2, hh / 2, col);
+      else if (type === 'cyl') {
+        var ry = 5;
+        el('rect', { x: x, y: y + ry, width: ww, height: hh - 2 * ry, fill: col, stroke: 'none' }, svg);
+        el('ellipse', { cx: x + ww / 2, cy: y + hh - ry, rx: ww / 2, ry: ry, fill: col, stroke: 'none' }, svg);
+        rline(x, y + ry, x, y + hh - ry, 0.7); rline(x + ww, y + ry, x + ww, y + hh - ry, 0.7);
+        rellipse(x + ww / 2, y + hh - ry, ww / 2, ry, null, 'bottom');
+        rellipse(x + ww / 2, y + ry, ww / 2, ry, col);
+      } else if (type === 'queue') {
+        rrect(x, y, ww, hh, col);
+        rline(x + ww * 0.7, y + 2, x + ww * 0.7, y + hh - 2, 0.5, 0.9);
+        rline(x + ww * 0.85, y + 2, x + ww * 0.85, y + hh - 2, 0.5, 0.9);
+      } else rrect(x, y, ww, hh, col);
+      var size = n[8] || 8.4, ls = label.split('\n');
+      var tw = type === 'queue' ? ww * 0.7 : ww;
+      text(x + tw / 2, y + hh / 2 - (ls.length - 1) * size * 0.54 + size * 0.34 + (type === 'cyl' ? 3 : 0), ls, size);
+    });
+    function edgePoint(n, tx, ty) {
+      var dx = tx - n.cx, dy = ty - n.cy, len = Math.sqrt(dx * dx + dy * dy) || 1, t;
+      if (n.type === 'circle') t = 1 / Math.sqrt(Math.pow(dx / (n.w / 2), 2) + Math.pow(dy / (n.h / 2), 2));
+      else t = Math.min(dx ? (n.w / 2) / Math.abs(dx) : 1e9, dy ? (n.h / 2) / Math.abs(dy) : 1e9);
+      return { x: n.cx + dx * t, y: n.cy + dy * t, ux: dx / len, uy: dy / len };
+    }
+    d.edges.forEach(function (e) {
+      var A = N[e[0]], B = N[e[1]], label = e[2], ox = e[3] || 0, oy = e[4] || 0, both = e[5];
+      var p1 = edgePoint(A, B.cx, B.cy), p2 = edgePoint(B, A.cx, A.cy), gap = 2.5;
+      var x1 = p1.x + p1.ux * gap, y1 = p1.y + p1.uy * gap, x2 = p2.x + p2.ux * gap, y2 = p2.y + p2.uy * gap;
+      rline(x1, y1, x2, y2, 0.8, 1.15);
+      var L0 = Math.hypot(x1 - x2, y1 - y2) || 1;
+      function head(x, y, ux, uy) {
+        var L = 6, a = 0.45;
+        [a, -a].forEach(function (s) {
+          var cs = Math.cos(s), sn = Math.sin(s);
+          stroke('M' + x + ' ' + y + ' L' + (x + (ux * cs - uy * sn) * L + w(0.4)) + ' ' + (y + (ux * sn + uy * cs) * L + w(0.4)), 1.15);
+        });
+      }
+      head(x2, y2, (x1 - x2) / L0, (y1 - y2) / L0);
+      if (both) head(x1, y1, (x2 - x1) / L0, (y2 - y1) / L0);
+      if (label) {
+        var ls = label.split('\n'), mx = (x1 + x2) / 2 + ox, my = (y1 + y2) / 2 + oy, size = 7;
+        var wd = Math.max.apply(null, ls.map(function (s) { return s.length; })) * size * 0.5 + 3;
+        el('rect', { x: mx - wd / 2, y: my - size * 0.8, width: wd, height: ls.length * size * 1.1 + 1.5, fill: '#fff', opacity: 0.88, rx: 1.5 }, svg);
+        text(mx, my + size * 0.1, ls, size);
+      }
+    });
+    (d.notes || []).forEach(function (nt) { text(nt[0], nt[1], nt[2].split('\n'), nt[3] || 7, nt[4] || 'start'); });
+  }
+
+  var DIAGRAMS = {
+    kv: { W: 360, H: 150, seed: 21,
+      nodes: [
+        ['C', 'circle', 2, 52, 44, 44, 'Client', 'y'],
+        ['CO', 'box', 62, 50, 76, 48, 'Coordinator\n(any node)', 'b'],
+        ['A', 'circle', 176, 0, 66, 40, 'Node A\nreplica 1', 'g', 7.8],
+        ['B', 'circle', 176, 52, 66, 40, 'Node B\nreplica 2', 'g', 7.8],
+        ['Cn', 'circle', 176, 104, 66, 40, 'Node C\nreplica 3', 'g', 7.8],
+        ['L', 'box', 278, 4, 80, 56, 'LSM per node\nWAL → memtable\n→ SSTables', 'p', 7],
+        ['HH', 'box', 278, 96, 80, 44, 'hinted handoff\nif a replica\nis down', 'r', 7]
+      ],
+      edges: [
+        ['C', 'CO', 'put(k,v)', 0, -9], ['CO', 'A', '', 0, 0], ['CO', 'B', 'W=2 acks', -2, -8], ['CO', 'Cn', '', 0, 0],
+        ['A', 'L', 'store', 0, -7], ['Cn', 'HH', 'down?', 0, -8]
+      ],
+      notes: [[2, 126, 'ring: hash(key) →\nnext 3 nodes clockwise', 6.8, 'start']] },
+
+    rate: { W: 360, H: 150, seed: 23,
+      nodes: [
+        ['C', 'circle', 2, 52, 44, 44, 'Client', 'y'],
+        ['GW', 'box', 68, 44, 80, 60, 'API gateway\n+ limiter\nmiddleware', 'b', 7.8],
+        ['R', 'cyl', 206, 0, 150, 48, 'Redis cluster (Lua, atomic)\ncounters · shard by user', 'p', 7.4],
+        ['CF', 'cyl', 206, 102, 94, 44, 'Rules store\n(cached locally)', 'g', 7.4],
+        ['S', 'box', 306, 52, 52, 44, 'Backend\nservice', 'b', 7.4]
+      ],
+      edges: [
+        ['C', 'GW', 'request / 429', 2, -10, true], ['GW', 'R', 'allow?', -4, -6], ['GW', 'CF', 'rules', -6, 8], ['GW', 'S', 'allowed', -2, 11]
+      ] },
+
+    pay: { W: 360, H: 160, seed: 25,
+      nodes: [
+        ['C', 'circle', 2, 40, 44, 44, 'Client', 'y'],
+        ['API', 'box', 58, 44, 54, 38, 'Payment\nAPI', 'b'],
+        ['PS', 'box', 138, 44, 72, 38, 'Payment\nservice', 'b'],
+        ['DB', 'cyl', 130, 104, 94, 52, 'Postgres\npayments + ledger\n+ outbox', 'g', 7.2],
+        ['PSP', 'box', 262, 40, 94, 46, 'PSP / bank\n(external)', 'r'],
+        ['WH', 'box', 252, 112, 62, 36, 'Webhook\nsender', 'o', 7.6],
+        ['M', 'circle', 322, 110, 38, 40, 'Merch-\nant', 'y', 6.8]
+      ],
+      edges: [
+        ['C', 'API', '', 0, 0], ['API', 'PS', '', 0, 0], ['PS', 'DB', '1 PENDING + idem key\n4 ledger', -36, 2],
+        ['PS', 'PSP', '2 charge (idem key)\n3 result / webhook', 0, -14, true], ['DB', 'WH', 'outbox', 0, -8], ['WH', 'M', '', 0, 0]
+      ],
+      notes: [[2, 120, 'daily reconcile\nvs PSP file', 6.8, 'start']] },
+
+    book: { W: 360, H: 160, seed: 27,
+      nodes: [
+        ['C', 'circle', 2, 40, 42, 42, 'Client', 'y'],
+        ['WR', 'box', 54, 36, 62, 50, 'Waiting\nroom\n(admit N/min)', 'y', 7.4],
+        ['BS', 'box', 146, 40, 62, 42, 'Booking\nservice', 'b'],
+        ['R', 'cyl', 246, 0, 112, 44, 'Redis seat holds\nSET NX EX 300', 'p', 7.4],
+        ['DB', 'cyl', 246, 54, 112, 48, 'Postgres seats\natomic UPDATE', 'g', 7.4],
+        ['SM', 'cyl', 54, 108, 70, 44, 'Seat map\ncache', 'c', 7.6],
+        ['PAY', 'box', 146, 114, 62, 36, 'Payment\nservice', 'b', 7.6],
+        ['EX', 'box', 246, 114, 112, 36, 'Expiry worker\n(release holds)', 'o', 7.6]
+      ],
+      edges: [
+        ['C', 'WR', '', 0, 0], ['WR', 'BS', '', 0, 0], ['BS', 'R', 'hold', -6, -8], ['BS', 'DB', 'claim', -2, -8],
+        ['BS', 'PAY', 'pay', 8, 0], ['EX', 'DB', '', 0, 0], ['SM', 'C', 'read map', -4, 4]
+      ] },
+
+    auto: { W: 360, H: 160, seed: 29,
+      nodes: [
+        ['C', 'circle', 2, 18, 42, 42, 'Client', 'y'],
+        ['CD', 'box', 58, 12, 62, 54, 'Browser /\nCDN cache\ndebounce', 'c', 7.4],
+        ['SS', 'box', 148, 16, 66, 46, 'Suggest\nservice', 'b'],
+        ['T', 'cyl', 244, 2, 114, 60, 'Trie in RAM\ntop-K per node\n(replicated)', 'p', 7.6],
+        ['LG', 'box', 2, 112, 56, 38, 'Search\nlogs', 'y', 7.6],
+        ['K', 'queue', 78, 118, 52, 26, 'Kafka', 'o'],
+        ['AG', 'box', 148, 108, 66, 44, 'Aggregate\nFlink/Spark\n(decay)', 'b', 7.2],
+        ['BL', 'box', 228, 112, 52, 36, 'Trie\nbuilder', 'b', 7.6],
+        ['S3', 'cyl', 300, 98, 58, 52, 'S3\nsnapshot', 'c', 7.4]
+      ],
+      edges: [
+        ['C', 'CD', '', 0, 0], ['CD', 'SS', 'miss', 0, -9], ['SS', 'T', 'prefix', 0, -9],
+        ['LG', 'K', '', 0, 0], ['K', 'AG', '', 0, 0], ['AG', 'BL', '', 0, 0], ['BL', 'S3', '', 0, 0], ['S3', 'T', 'deploy\n(swap)', 14, 4]
+      ] },
+
+    crawl: { W: 360, H: 160, seed: 31,
+      nodes: [
+        ['SD', 'circle', 2, 4, 42, 42, 'Seeds', 'y'],
+        ['FR', 'queue', 60, 40, 98, 56, 'URL frontier\npriority queues\n+ per-host queues', 'o', 7.4],
+        ['FE', 'box', 180, 44, 70, 52, 'Fetchers\nDNS + robots\ncache', 'b', 7.4],
+        ['WB', 'circle', 288, 0, 60, 38, 'Web', 'y'],
+        ['ST', 'cyl', 262, 50, 96, 40, 'HTML store (S3)', 'c', 7.6],
+        ['PA', 'box', 262, 110, 96, 40, 'Parser +\nlink extractor', 'b', 7.6],
+        ['DD', 'box', 120, 112, 100, 40, 'URL filter\nBloom + URL store', 'p', 7.6]
+      ],
+      edges: [
+        ['SD', 'FR', '', 0, 0], ['FR', 'FE', 'host ready', 0, -9], ['FE', 'WB', 'fetch', -2, -8], ['FE', 'ST', '', 0, 0],
+        ['ST', 'PA', '', 0, 0], ['PA', 'DD', 'new URLs', 0, -9], ['DD', 'FR', 'enqueue', -14, 4]
+      ],
+      notes: [[2, 146, 'content hash → drop duplicate pages', 6.8, 'start']] },
+
+    ads: { W: 360, H: 160, seed: 33,
+      nodes: [
+        ['SDK', 'circle', 2, 50, 46, 46, 'Clients\n(ads)', 'y', 7.8],
+        ['IN', 'box', 62, 52, 62, 42, 'Ingest API\nstateless', 'b', 7.6],
+        ['K', 'queue', 144, 56, 70, 34, 'Kafka\npart. ad_id', 'o', 7.6],
+        ['FL', 'box', 232, 40, 62, 56, 'Flink\n1-min windows\n+ dedup', 'b', 7],
+        ['OL', 'cyl', 304, 36, 54, 62, 'Click-\nHouse\nminute\naggs', 'g', 6.8],
+        ['S3', 'cyl', 142, 112, 76, 42, 'S3 raw\nevents', 'c', 7.6],
+        ['BA', 'box', 232, 118, 58, 34, 'Spark\nreconcile', 'b', 7.4],
+        ['QA', 'box', 304, 112, 54, 40, 'Query\nAPI +\ndashboard', 'y', 6.8]
+      ],
+      edges: [
+        ['SDK', 'IN', '', 0, 0], ['IN', 'K', '', 0, 0], ['K', 'FL', '', 0, 0], ['FL', 'OL', 'upsert', 0, -11],
+        ['K', 'S3', 'archive', -20, 0], ['S3', 'BA', '', 0, 0], ['BA', 'OL', 'fix late', 0, 0], ['OL', 'QA', '', 0, 0]
+      ] },
+
+    sync: { W: 360, H: 160, seed: 35,
+      nodes: [
+        ['D1', 'box', 2, 40, 78, 64, 'Desktop client\nwatcher·chunker\nlocal DB', 'y', 7.2],
+        ['BS', 'box', 112, 4, 74, 40, 'Block service\ndedup by hash', 'b', 7.4],
+        ['S3', 'cyl', 240, 0, 118, 48, 'Object store\nchunks by hash', 'c', 7.6],
+        ['MS', 'box', 112, 60, 74, 40, 'Metadata\nservice', 'b', 7.6],
+        ['MD', 'cyl', 240, 56, 118, 50, 'Metadata DB\nsharded by user\nrevisions·changelog', 'g', 7.2],
+        ['NS', 'box', 112, 116, 74, 38, 'Notification\nlong poll / WS', 'o', 7.4],
+        ['D2', 'box', 240, 116, 118, 38, 'Other devices\npull delta (cursor)', 'y', 7.4]
+      ],
+      edges: [
+        ['D1', 'BS', 'chunks', -6, -8], ['D1', 'MS', 'commit', 0, -9], ['BS', 'S3', '', 0, 0],
+        ['MS', 'MD', '', 0, 0], ['MS', 'NS', 'change', 14, 0], ['NS', 'D2', 'notify', 0, -8]
+      ] }
+  };
+  document.querySelectorAll('.dg').forEach(draw);
+})();
+</script>
+</body>
+</html>
